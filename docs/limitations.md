@@ -10,7 +10,7 @@ The NBI deck condition is a **subjective professional rating** (0–9), not a di
 The model identifies correlations between year $t$ features and year $t+1$ conditions. It does not prove that, for example, "older bridges always deteriorate faster." Unobserved factors (maintenance spending, localized weather events, inspector variance) may drive both features and outcomes.
 
 ## 3. Geographic & Regional Coverage
-While the model incorporates three diverse states (Maine, Hawaii, Delaware) representing distinct climates (freeze-thaw, marine tropical, mid-Atlantic transit), caution is still required when generalizing to states with arid climates or dramatically larger inventories (e.g., Texas, California).
+The dataset covers NBI records across all 50 US states, DC, and Puerto Rico (2021–2025), though state-level inspection practices and missing-year archives (e.g., 2022/2024 for some states) vary.
 
 ## 4. Missing Values and Coding Assumptions Affect Results
 - Missing condition values (coded as `N` or blank) are treated as `NaN` and imputed (median for numerical, most-frequent for categorical).
@@ -31,4 +31,4 @@ It is **not** intended to:
 - Replace physical bridge inspections or structural analysis
 
 ## 7. Class Imbalance and Metric Interpretation
-Only ~9.5% of bridges become Poor in one year. A model that always predicts "Not Poor" would achieve ~90% accuracy but zero recall. Metrics like PR-AUC and recall are more informative than accuracy for this imbalanced problem, but they still simplify complex engineering trade-offs.
+Only ~0.31%–0.36% of Fair/Good bridges drop into Poor condition in a single year. A model that always predicts "Not Poor" would achieve >99.6% accuracy but zero recall. Metrics like PR-AUC and recall are more informative than accuracy for this imbalanced problem.

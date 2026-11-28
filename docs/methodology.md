@@ -23,8 +23,8 @@ We use a **temporal chain**:
 2. Year *t*+1 deck condition → target
 
 Example:
-- **Training:** Consecutive annual transitions across 2021–2024 (2021→2022, 2022→2023, 2023→2024; 13,618 records)
-- **Testing:** Out-of-time evaluation from 2024→2025 (4,558 bridges)
+- **Training:** Consecutive annual transitions across 2021–2024 (2021→2022, 2022→2023, 2023→2024; 837,139 records)
+- **Testing:** Out-of-time evaluation from 2024→2025 (344,361 bridges)
 
 This mimics real-world decision making: an agency in year $t$ only knows inspection results up to year $t$ when allocating maintenance before year $t+1$.
 
@@ -65,8 +65,8 @@ For a civil engineer, SHAP answers: *"Why did the model flag this specific bridg
 ## Why Priority Score Is Not the Same as Failure Probability
 The priority score combines:
 1. **Predicted probability** (model output)
-2. **Condition severity** (current deck rating)
-3. **Traffic exposure** (ADT and truck percentage)
-4. **Scour criticality** (foundation risk)
+2. **Traffic exposure** (`C_service`: ADT and truck percentage)
+3. **Load capacity** (`C_capacity`: Operating Rating, NBI Item 64)
+4. **Support integrity** (`C_support`: Superstructure & Substructure, Items 59 & 60)
 
-A bridge with a 60% probability but low traffic and no scour risk may have the same score as a bridge with 40% probability but extremely high traffic and critical scour. The score is a **decision tool** that balances deterioration risk with consequence, not a pure physical failure forecast.
+A bridge with a higher probability but low traffic and sound supports may rank below a bridge with moderate probability, heavy truck traffic, and low operating rating. The score is a **decision tool** that balances deterioration risk with consequence, not a pure physical failure forecast.

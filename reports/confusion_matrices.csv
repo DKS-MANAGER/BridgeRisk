@@ -1,4 +1,4 @@
 model,tn,fp,fn,tp
-logistic_regression,560346,44027,504,14343
-random_forest,586720,17653,954,13893
-xgboost,603135,1238,1546,13301
+logistic_regression,283955,59355,166,885
+random_forest,304543,38767,259,792
+xgboost,312080,31230,331,720

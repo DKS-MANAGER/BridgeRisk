@@ -1,15 +1,23 @@
 {
   "xgboost": {
-    "n_estimators": 300,
+    "n_estimators": 1500,
     "max_depth": 4,
-    "learning_rate": 0.05,
-    "subsample": 0.8,
-    "colsample_bytree": 0.8,
+    "learning_rate": 0.03,
+    "subsample": 0.85,
+    "colsample_bytree": 0.85,
+    "min_child_weight": 25,
+    "max_delta_step": 1,
+    "gamma": 0.5,
+    "reg_lambda": 10.0,
+    "reg_alpha": 1.0,
     "random_state": 42,
     "objective": "binary:logistic",
-    "eval_metric": "logloss",
-    "scale_pos_weight": 18.126404494382022,
-    "n_jobs": 4
+    "eval_metric": "aucpr",
+    "early_stopping_rounds": 40,
+    "scale_pos_weight": 1.0,
+    "enable_categorical": true,
+    "n_jobs": -1,
+    "tree_method": "hist"
   },
   "logistic_regression": {
     "max_iter": 1000,
@@ -17,10 +25,10 @@
     "class_weight": "balanced"
   },
   "random_forest": {
-    "n_estimators": 300,
-    "max_depth": 10,
+    "n_estimators": 200,
+    "max_depth": 12,
     "random_state": 42,
     "class_weight": "balanced",
-    "n_jobs": 4
+    "n_jobs": -1
   }
 }

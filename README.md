@@ -1,6 +1,6 @@
 # BridgeRisk
 
-One-year-ahead highway bridge deck deterioration prediction and maintenance prioritization using FHWA National Bridge Inventory (NBI) data, XGBoost, and SHAP.
+One-year-ahead highway bridge deck deterioration prediction and maintenance prioritization using FHWA National Bridge Inventory (NBI) data (2021–2025), Calibrated XGBoost, and SHAP.
 
 **Author:** Divyansh Kumar Singh (DKS) · M.Tech Civil Engineering (Hydraulic), IIT Kanpur  
 **GitHub:** [DKS-MANAGER](https://github.com/DKS-MANAGER)
@@ -9,165 +9,187 @@ One-year-ahead highway bridge deck deterioration prediction and maintenance prio
 
 ## Problem
 
-Highway bridge decks deteriorate over time under thermal cycling, moisture, de-icing salts, and heavy commercial vehicle axle loads. State Departments of Transportation (DOTs) conduct biennial bridge inspections rating deck condition on a 0–9 integer scale (FHWA NBI Item 58). Decks rated **$\le 4$** are officially categorized as **Poor** (structurally deficient, requiring structural rehabilitation, load restrictions, or deck replacement).
+Highway bridge decks deteriorate over time under thermal cycling, moisture ingress, de-icing salts, and heavy commercial axle loads. State Departments of Transportation (DOTs) inspect bridges on a routine cycle and rate deck condition on a 0–9 integer scale (FHWA NBI Item 58). Decks rated **$\le 4$** are officially categorized as **Poor** (structurally deficient, requiring structural rehabilitation, load restrictions, or deck replacement).
 
-Predicting which bridges will deteriorate into Poor condition *one year in advance* allows transportation agencies to shift from reactive emergency repairs to planned, cost-effective preventative maintenance.
+Predicting which **Fair/Good bridges (`> 4`)** will cross into Poor condition *one year in advance* allows transportation agencies to shift from reactive emergency repairs to planned preventative maintenance.
 
 ---
 
-## Approach
+## Architecture & Pipeline
 
 ```
-NBI Inspection Data (2021–2025)
-  ├── Clean & standardize field formats
-  ├── Compute engineering features (bridge age, truck volume, load ratings)
-  └── Link consecutive inspection cycles
+NBI Inspection Data (2021–2025, 50 States + DC + PR)
+  ├── Clean & standardize field formats; drop non-deck / already-Poor (<= 4) records
+  ├── Compute engineering features (bridge age, truck passes, slenderness, 1yr/2yr deltas)
+  └── Link consecutive inspection cycles (t -> t+1)
        │
        ▼
 Chronological Train/Test Partitioning
-  ├── Training Transitions: 2021→2022, 2022→2023, 2023→2024 (13,618 records)
-  └── Out-of-Time Test Set: 2024→2025 (4,558 bridges)
+  ├── Training Transitions: 2021→2022, 2022→2023, 2023→2024 (461,513 reinspected records)
+  └── Out-of-Time Test Set: 2024→2025 (344,361 bridges)
        │
        ▼
 Machine Learning & Validation
-  ├── Majority Baseline, Logistic Regression, Random Forest, XGBoost
-  ├── Imbalance handling (class weighting & scale_pos_weight)
-  └── Recall-oriented decision threshold selection (minimizing missed defects)
+  ├── Logistic Regression, Random Forest, Calibrated XGBoost (FrozenEstimator + Isotonic)
+  ├── Imbalance handling (class_weight="balanced" & chronological calibration)
+  └── Validation-tuned threshold selection (2023→2024 split, never y_test)
        │
        ▼
 Explainability & Decision Support
-  ├── SHAP feature attribution (global drivers & individual bridge waterfall plots)
-  └── Multi-attribute Maintenance Prioritization (Risk × Severity × Traffic × Scour)
+  ├── TreeSHAP attribution averaged across calibration folds (global + local plots)
+  └── Multi-attribute Maintenance Prioritization (P(Poor) × C_service × C_capacity × C_support)
 ```
 
-No random cross-validation row-splitting is used for evaluation: bridge condition is time-dependent, so random row splits leak future inspection data into training. Instead, we use a strict **out-of-time evaluation** (training on 2021–2024 transitions, testing on 2024–2025).
+No random row-splitting is used for evaluation: bridge condition is time-dependent across inspection cycles, so random row splits leak future inspection data into training. Instead, the pipeline uses a **chronological out-of-time split** (training on 2021–2024 transitions, testing on 2024–2025).
+
+---
+
+## How I Built This (Step-by-Step: What, Why, and How)
+
+1. **Automated Data Acquisition (`src/download_data.py`)**
+   - *What:* Downloads the official 2021–2025 FHWA NBI ASCII/delimited files across all 50 US states, DC, and Puerto Rico, handling the FHWA session disclaimer cookie and verifying SHA-256 checksums.
+   - *How & Why:* Caches each year's national ZIP (`2021del.zip`–`2024del.zip`) locally so it is downloaded once per year rather than 52 times, then extracts each state file into `data/raw/extracted/{year}/` alongside 2025 state delimited files.
+
+2. **Data Cleaning, Filtering & Longitudinal Linking (`src/prepare_data.py`)**
+   - *What:* Builds a compound `bridge_id` (`STATE_STRUCTURE_NUMBER`), deduplicates records, parses numeric and condition columns, engineers physical features, and links consecutive annual inspections (`t -> t+1`).
+   - *Why filter to `DECK_COND_058 > 4` and drop `NaN`:* Culverts and non-deck structures have `N`/`NaN` for Item 58, and bridges already rated `<= 4` are already Poor. Keeping them in inflates metrics (`0.99+` AUC) because the model mostly learns state persistence (`<= 4` stays `<= 4`). Filtering to `DECK_COND_058 > 4` with valid `t+1` ratings isolates genuine Fair/Good → Poor deterioration.
+   - *Why `np.nan` for missing deltas:* For `2021` (no 2020 archive) or bridges missing a prior-year inspection, `delta_deck_1yr` and `delta_deck_2yr` are set to `NaN` rather than `0.0` so the model does not confuse missing history with zero degradation.
+
+3. **Preprocessing, Class Imbalance & Calibration (`src/train_models.py`)**
+   - *What:* Fits a `ColumnTransformer` strictly on `X_train` (median imputation + `StandardScaler` on 21 numerical features; most-frequent imputation + sparse `OneHotEncoder` on 8 categorical features) and trains Logistic Regression, Random Forest, and Calibrated XGBoost.
+   - *Why calibration:* Only `0.36%` of Fair/Good decks drop to Poor in one year (`scale_pos_weight ≈ 276.7`). While `scale_pos_weight` helps tree splits find rare positives, it distorts predicted probabilities upward. Wrapping `XGBClassifier` in 3-fold isotonic `CalibratedClassifierCV` restores calibrated probabilities for downstream priority scoring.
+
+4. **Out-of-Time Evaluation (`src/evaluate_models.py`)**
+   - *What:* Evaluates all three models on the unseen `2024→2025` test set (`344,361` bridges) and generates confusion matrices, ROC curves, and Precision-Recall curves.
+   - *Why train-side threshold tuning:* At `0.31%` positive prevalence, accuracy alone is misleading (a dummy all-zero classifier gets `99.69%` accuracy). Decision thresholds for XGBoost are tuned on `train_2021_2024.parquet` (targeting 88% recall) rather than `y_test` to avoid test-set leakage.
+
+5. **Model Explainability (`src/explain_model.py`)**
+   - *What:* Runs `shap.TreeExplainer` on a 10,000-bridge sample of the test set, averaging SHAP values across all 3 `calibrated_classifiers_` fold estimators, and exports global bar/beeswarm plots, local force plots, and feature dependence plots.
+
+6. **Maintenance Priority Ranking (`src/prioritize_bridges.py`)**
+   - *What:* Combines calibrated deterioration probability $P(\text{Poor})$ with engineering consequence multipliers (`C_service`, `C_capacity`, `C_support`) and classifies bridges into Top 10% High, next 20% Medium, and remaining 70% Low priority.
 
 ---
 
 ## Data
 
-The dataset is derived from the complete official Federal Highway Administration (FHWA) National Bridge Inventory (NBI) database across **all 50 US States, District of Columbia, and Puerto Rico (2021–2025)**:
-- **Freeze-Thaw & Salt Belts:** OH, PA, ME, VT, MI, NY, IL, etc.
-- **Marine & Tropical Environments:** HI, FL, CA, PR, LA, TX, etc.
-- **High-Density Freight Corridors:** Interstate highway freight networks across the US.
+The dataset is built from official Federal Highway Administration (FHWA) National Bridge Inventory (NBI) records across **50 US States, District of Columbia, and Puerto Rico (2021–2025)**, covering freeze-thaw salt belts, marine/coastal corridors, and high-volume interstate freight networks.
 
-### Inventory Summary
-| Dataset Split | Inspection Transitions | Bridge Records | Poor Decks Next Year | Positive Rate |
+### Inventory Summary (Filtered to Fair/Good Decks `> 4`)
+| Dataset Split | Inspection Transitions | Bridge Records | New Poor Decks Next Year | Positive Rate |
 |:---|:---:|---:|---:|---:|
-| **Nationwide Training Set** | 2021→2022, 2022→2023, 2023→2024 | **1,848,747** | 46,583 | 2.52% |
-| **Nationwide Test Set (Out-of-Time)** | 2024→2025 (Unseen Future Year) | **619,220** | 14,847 | 2.40% |
+| **Training Set (Reinspected)** | 2021→2022, 2022→2023, 2023→2024 | **461,513** | 3,015 | 0.65% |
+| **Test Set (Out-of-Time)** | 2024→2025 (Unseen Future Year) | **344,361** | 1,051 | 0.31% |
 
 ---
 
-## Features & Physical Causality
+## Features & Engineering Rationale
 
-Training features for the XGBoost $P(\text{Poor})$ model are selected based on strict physical causality to superstructure deterioration, mapping FHWA NBI variables to mechanical and chemical degradation mechanisms:
+Input features (21 numerical + 8 categorical) map FHWA NBI fields to deck wear, structural capacity, and degradation history:
 
-1. **Longitudinal Degradation Dynamics:** 1-year condition velocity (`delta_deck_1yr`), 2-year condition velocity (`delta_deck_2yr`). Captures active degradation trajectories rather than static condition ratings.
-2. **Mechanical Fatigue & Cumulative Load:** Estimated lifetime truck passes (`est_lifetime_truck_passes`), Average Daily Traffic (`ADT_029`), Truck Percentage (`PERCENT_ADT_TRUCK_109`). Heavy axle loads (ESALs) drive cyclic flexural wear, rutting, and micro-cracking.
-3. **Material Kinetics (Durability):** `bridge_age` (Inspection Year − Year Built), Deck Protection (`DECK_PROTECTION_108C`), Wearing Surface (`SURFACE_TYPE_108A`), Deck Structure Type (`DECK_STRUCTURE_TYPE_107`), Material Kind (`STRUCTURE_KIND_043A`), Design Type (`STRUCTURE_TYPE_043B`). Govern chloride diffusion thresholds, moisture ingress, and rebar corrosion rates.
-4. **Geometric Deflection & Slenderness:** Span-to-width ratio (`span_to_width_ratio`), Maximum Span Length (`MAX_SPAN_LEN_MT_048`), Total Length (`STRUCTURE_LEN_MT_049`), Deck Width (`DECK_WIDTH_MT_052`), Roadway Width (`ROADWAY_WIDTH_MT_051`), Number of Spans (`MAIN_UNIT_SPANS_045`), Deck Area. Longer unsupported spans undergo higher dynamic live-load deflections, accelerating transverse deck strain.
-5. **Structural Boundary Conditions:** Deck Condition (`DECK_COND_058`), Superstructure Condition (`SUPERSTRUCTURE_COND_059`), Substructure Condition (`SUBSTRUCTURE_COND_060`), Operating Load Rating (`OPERATING_RATING_064`), Inventory Load Rating (`INVENTORY_RATING_066`). Establish existing baseline deficiency, secondary stress transfer from yielding supports, and remaining structural capacity.
+1. **Longitudinal Degradation History:** 1-year condition change (`delta_deck_1yr`), 2-year condition change (`delta_deck_2yr`). Captures whether a deck is actively dropping in rating rather than relying only on a static snapshot.
+2. **Traffic & Cumulative Fatigue:** Estimated lifetime truck passes (`est_lifetime_truck_passes` = `bridge_age * ADT * (Truck % / 100) * 365`), Average Daily Traffic (`ADT_029`), Truck Percentage (`PERCENT_ADT_TRUCK_109`). Heavy axle loads drive cyclic flexural cracking and surface wear.
+3. **Age, Material & Protection:** `bridge_age` (Inspection Year − Year Built), Deck Protection (`DECK_PROTECTION_108C`), Wearing Surface (`SURFACE_TYPE_108A`), Deck Structure Type (`DECK_STRUCTURE_TYPE_107`), Material Kind (`STRUCTURE_KIND_043A`), Design Type (`STRUCTURE_TYPE_043B`).
+4. **Geometry & Slenderness:** Span-to-width ratio (`span_to_width_ratio`), Maximum Span Length (`MAX_SPAN_LEN_MT_048`), Total Length (`STRUCTURE_LEN_MT_049`), Deck Width (`DECK_WIDTH_MT_052`), Roadway Width (`ROADWAY_WIDTH_MT_051`), Number of Spans (`MAIN_UNIT_SPANS_045`), `DECK_AREA`, Horizontal/Vertical Clearances (`HORR_CLR_MT_047`, `VERT_CLR_OVER_MT_053`), Lanes (`TRAFFIC_LANES_ON_028A`).
+5. **Structural Condition & Load Capacity:** Current Deck Condition (`DECK_COND_058`), Superstructure Condition (`SUPERSTRUCTURE_COND_059`), Substructure Condition (`SUBSTRUCTURE_COND_060`), Operating Load Rating (`OPERATING_RATING_064`), Inventory Load Rating (`INVENTORY_RATING_066`), Functional Class (`FUNCTIONAL_CLASS_026`), Highway System (`HIGHWAY_SYSTEM_104`), Operational Status (`OPEN_CLOSED_POSTED_041`).
 
-> **Exclusion Criteria:** Administrative codes and purely hydraulic sub-surface failure modes (`SCOUR_CRITICAL_113`, `WATERWAY_EVAL_071`) are excluded from training and scoring to prevent spurious ML correlation with upper-level deck durability.
+> **Excluded Fields:** Hydraulic/sub-surface fields (`SCOUR_CRITICAL_113`, `WATERWAY_EVAL_071`) and administrative codes are excluded from model training so the classifier does not pick up spurious correlations unrelated to deck wear.
 
 *See [`docs/data_dictionary.md`](docs/data_dictionary.md) for full field definitions and FHWA coding guides.*
 
 ---
 
-## Model
+## Models
 
-We compare three models trained with identical preprocessor pipelines:
-1. **Logistic Regression:** Linear baseline with balanced class weights.
-2. **Random Forest:** Non-linear ensemble (200 trees, max depth 12, balanced class weights).
-3. **Calibrated XGBoost:** Histogram-accelerated Extreme Gradient Boosting with Isotonic Probability Calibration (`cv=3`, max depth 5, learning rate 0.04, `scale_pos_weight` tuned to class imbalance).
+Three models are trained using the same `ColumnTransformer` preprocessing pipeline:
+1. **Logistic Regression:** Linear baseline with `class_weight="balanced"` and `max_iter=1000`.
+2. **Random Forest:** Non-linear ensemble (`n_estimators=200`, `max_depth=12`, `class_weight="balanced"`).
+3. **Calibrated XGBoost:** Histogram-based gradient boosting (`tree_method="hist"`, `n_estimators=400`, `max_depth=5`, `learning_rate=0.04`, `subsample=0.85`, `colsample_bytree=0.85`, `min_child_weight=3`, `gamma=0.5`, `scale_pos_weight=n_neg/n_pos`) wrapped in 3-fold isotonic `CalibratedClassifierCV`.
 
 ---
 
 ## Results
 
-Performance evaluated on the **Nationwide 2024→2025 out-of-time test set** (619,220 unseen bridges across all 50 states):
+Evaluated on the **2024→2025 out-of-time test set** (`344,361` Fair/Good bridges across 52 jurisdictions):
 
-| Model | Accuracy | Precision | Recall | F1-Score | ROC-AUC | PR-AUC | False Negatives | FNR |
+| Model | Accuracy | Precision | Recall | F1-Score | ROC-AUC | PR-AUC | Brier | Recall@10% |
 |:---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| Logistic Regression | 0.9281 | 0.2457 | **0.9661** | 0.3918 | 0.9904 | 0.8714 | **504** | **3.4%** |
-| Random Forest | 0.9700 | 0.4404 | 0.9357 | 0.5989 | 0.9898 | 0.8903 | 954 | 6.4% |
-| **Calibrated XGBoost** (threshold = 0.596) | **0.9955** | **0.9148** | 0.8959 | **0.9053** | **0.9916** | **0.8965** | 1,546 | 10.4% |
+| Logistic Regression (thresh = 0.500) | 0.8272 | 0.0147 | **0.8421** | 0.0289 | 0.8997 | 0.0241 | 0.12530 | 0.668 |
+| Random Forest (thresh = 0.500) | 0.8867 | 0.0200 | 0.7536 | 0.0390 | **0.9061** | **0.0334** | 0.08807 | 0.696 |
+| **Calibrated XGBoost** (thresh = 0.0249) | **0.9083** | **0.0225** | 0.6851 | **0.0436** | 0.8973 | 0.0286 | **0.00303** | **0.714** |
 
-*Source: `reports/model_metrics.csv`*
+*Source: [`reports/model_metrics.csv`](reports/model_metrics.csv), [`reports/model_metrics_reinspected.csv`](reports/model_metrics_reinspected.csv) & [`reports/confusion_matrices.csv`](reports/confusion_matrices.csv)*
 
-### Confusion Matrix (Nationwide Test Set: 619,220 Bridges)
+### Confusion Matrix (Test Set: 344,361 Bridges)
 ![Confusion Matrix](figures/confusion_matrix.png)
 
-- Out of 14,847 bridges that actually deteriorated to Poor condition in 2025 across the US, Calibrated XGBoost correctly identified **13,301 (89.6% recall)**.
-- XGBoost achieved **91.48% precision** (only 1,239 false alarms across 619k national bridges), producing an overall accuracy of **99.55%**.
+- Out of **1,051** Fair/Good bridges that deteriorated to Poor condition in 2025, Calibrated XGBoost identified **720 (68.5% recall)** at the validation-tuned threshold (`0.0249`), with `331` false negatives.
+- In the top 10% highest-risk bridges (**Recall@10%**), Calibrated XGBoost captures **71.4%** of all future Poor decks and achieves a **Brier score of `0.00303`** (29× better calibrated than Random Forest).
 
-### Discrimination Curves
-| ROC Curve (ROC-AUC: 0.9916) | Precision-Recall Curve (PR-AUC: 0.8965) |
-|:---:|:---:|
-| ![ROC Curve](figures/roc_curve.png) | ![Precision-Recall Curve](figures/precision_recall_curve.png) |
+### Discrimination & Calibration Curves
+| ROC Curve | Precision-Recall Curve | Calibration Curve |
+|:---:|:---:|:---:|
+| ![ROC Curve](figures/roc_curve.png) | ![Precision-Recall Curve](figures/precision_recall_curve.png) | ![Calibration Curve](figures/calibration_curve.png) |
 
 ---
 
 ## Explainability
 
-Using TreeSHAP across the nationwide inventory, we interpret model predictions globally and locally.
+Using `TreeSHAP` averaged across the 3 calibrated XGBoost fold estimators on 10,000 sampled test bridges, we inspect both global feature importance and individual bridge predictions.
 
 | Mean \|SHAP\| Feature Importance | SHAP Summary Beeswarm Plot |
 |:---:|:---:|
 | ![SHAP Bar](figures/shap_bar.png) | ![SHAP Summary](figures/shap_summary.png) |
 
-### Key Physical & Operational Drivers
-1. **Current Deck Condition (`DECK_COND_058`):** Dominant baseline condition indicator.
-2. **Longitudinal Degradation Rate (`delta_deck_1yr`):** Bridges exhibiting negative condition velocity in preceding inspections show elevated risk of crossing the structural deficiency threshold.
-3. **Bridge Age & Fatigue Passes:** Cumulative operational years and heavy commercial truck volume accelerate flexural cracking and chloride penetration.
-4. **Operating Load Rating (`OPERATING_RATING_064`):** Bridges with restricted permissible load capacity correlate strongly with impending deck deficiency.
-5. **Deck Protection System (`DECK_PROTECTION_108C`):** Protective membranes and epoxy-coated rebar significantly retard corrosion kinetics.
+### Key Drivers Identified
+1. **Current Deck Condition (`DECK_COND_058`):** Bridges sitting at rating `5` (lower Fair) carry substantially higher 1-year risk than rating `7–9` decks.
+2. **Superstructure Condition (`SUPERSTRUCTURE_COND_059`):** Deteriorating girders/beams correlate with accelerated deck distress.
+3. **Bridge Age (`bridge_age`):** Older structures accumulate longer chloride exposure and cyclic fatigue.
+4. **Load Ratings (`OPERATING_RATING_064`, `INVENTORY_RATING_066`):** Lower permissible load capacity aligns with higher deterioration probability.
+5. **Traffic & Heavy Truck Exposure (`ADT_029`, `PERCENT_ADT_TRUCK_109`, `est_lifetime_truck_passes`):** Sustained truck volume increases deck wear.
 
 ---
 
 ## Structural Deck Maintenance Prioritization
 
-Raw deterioration probabilities alone do not capture operational fatigue demands or structural capacity limits. In accordance with AASHTO Bridge Management System (BMS) principles, we compute a **Structural Deck Maintenance Priority Score**:
+Raw deterioration probabilities alone do not reflect traffic disruption or structural vulnerability. Following bridge management practice, each bridge is ranked by a **Structural Deck Maintenance Priority Score**:
 
 $$\text{Structural Priority Score} = P(\text{Poor Deck Next Year}) \times \text{Structural Consequence}$$
 
 $$\text{Structural Consequence} = C_{\text{service}} \times C_{\text{capacity}} \times C_{\text{support}}$$
 
 Where:
-- **$P(\text{Poor Deck Next Year})$:** 1-year ML-predicted conditional probability of deck condition dropping to $\le 4$ (`DECK_COND_058`).
-- **$C_{\text{service}}$ (Traffic & Dynamic Fatigue Demand):** Logarithmic vehicle volume scaled by commercial truck percentage:
+- **$P(\text{Poor Deck Next Year})$:** Calibrated 1-year probability of `DECK_COND_058` dropping to $\le 4$.
+- **$C_{\text{service}}$ (Traffic & Truck Demand):** Logarithmic traffic volume scaled by heavy truck percentage:
   $$C_{\text{service}} = \left[1 + \log_{10}\left(1 + \frac{\text{ADT}}{100}\right)\right] \times \left(1 + \frac{\text{Truck \%}}{100}\right)$$
-- **$C_{\text{capacity}}$ (Operating Load Capacity Vulnerability):** Bounded multiplier based on Operating Rating (`OPERATING_RATING_064`):
-  - $1.5$ for restricted load rating ($< 20\text{ metric tons}$ / load-posted)
-  - $1.2$ for marginal capacity ($20\text{–}30\text{ metric tons}$)
-  - $1.0$ for standard operating capacity ($\ge 30\text{ metric tons}$)
-- **$C_{\text{support}}$ (Superstructure & Substructure Integrity):** Bounded multiplier based on supporting element conditions (`SUPERSTRUCTURE_COND_059` & `SUBSTRUCTURE_COND_060`):
-  - $1.4$ if supporting elements are in Poor condition ($\le 4$)
-  - $1.2$ if supporting elements are in Fair condition ($5$)
-  - $1.0$ if supporting elements are sound ($\ge 6$)
+- **$C_{\text{capacity}}$ (Operating Load Rating Factor, Item 64):**
+  - `1.5` for restricted load rating ($< 20\text{ metric tons}$)
+  - `1.2` for marginal capacity ($20\text{–}30\text{ metric tons}$)
+  - `1.0` for standard capacity ($\ge 30\text{ metric tons}$)
+- **$C_{\text{support}}$ (Superstructure & Substructure Integrity, Items 59 & 60):**
+  - `1.4` if minimum supporting element rating is Poor ($\le 4$)
+  - `1.2` if Fair ($5$)
+  - `1.0` if sound ($\ge 6$)
 
 | Structural Risk by Priority Class | Top 20 Priority Bridges (2025) |
 |:---:|:---:|
 | ![Risk Distribution](figures/predicted_risk_distribution.png) | ![Top 20 Priority](figures/top20_priority.png) |
 
-### Resource Allocation Summary (619,220 Test Bridges)
-- **High Priority (Top 10% = 61,922 bridges):** Primary candidate list for immediate in-depth non-destructive evaluation (NDE), ultrasonic pulse velocity (UPV) testing, and capital rehabilitation budgeting.
-- **Medium Priority (Next 20% = 123,845 bridges):** Candidate list for preventative maintenance (epoxy deck sealing, crack injection, joint replacement).
-- **Low Priority (Remaining 70% = 433,453 bridges):** Standard biennial NBI inspection cycle.
+### Priority Breakdown (344,361 Test Bridges)
+- **High Priority (Top 10% = 34,437 bridges):** Primary candidates for targeted non-destructive evaluation (NDE) and capital rehabilitation budgeting.
+- **Medium Priority (Next 20% = 68,872 bridges):** Candidates for preventative treatments (deck sealing, crack injection, joint repair).
+- **Low Priority (Remaining 70% = 241,052 bridges):** Standard biennial NBI inspection cycle.
 
-*Full ranked bridge list exported to [`reports/maintenance_priority_2025.csv`](reports/maintenance_priority_2025.csv).*
-
-*Full ranked bridge list exported to [`reports/maintenance_priority_2025.csv`](reports/maintenance_priority_2025.csv).*
+*Full ranked list exported to [`reports/maintenance_priority_2025.csv`](reports/maintenance_priority_2025.csv).*
 
 ---
 
-## Limitations & Engineering Boundary Conditions
+## Limitations & Engineering Notes
 
-1. **Subjective Condition Ratings:** NBI condition ratings (0–9) represent visual inspector assessments rather than continuous physical sensor measurements (such as half-cell potential, concrete resistivity, or ultrasonic pulse velocity).
-2. **One-Year Horizon:** The model predicts transitions over a single year; multi-year Markovian continuous degradation curves require longer historical panel tracking.
-3. **Unrecorded Interventions:** Bridges that received unrecorded localized maintenance or patch repairs between official inspections may introduce label noise.
-4. **Decision Support Tool:** Predictions are intended to optimize preventative maintenance budgets and guide inspection schedules—not to replace certified Professional Engineer (PE) structural ratings or load ratings.
+1. **Subjective Condition Ratings:** NBI condition ratings (0–9) reflect visual inspector assessments rather than direct physical sensor measurements (half-cell potential, concrete resistivity, UPV).
+2. **One-Year Horizon:** Predicts transitions over a single year; multi-year Markov or survival curves require longer continuous tracking.
+3. **Missing Archive Years & Unrecorded Repairs:** Some states lack certain annual archives in FHWA ZIPs, and localized patch repairs between inspections can introduce label noise.
+4. **Screening Tool Only:** Intended to prioritize inspection schedules and maintenance budgets—not to replace certified Professional Engineer (PE) structural evaluations or load ratings.
 
 ---
 
@@ -175,65 +197,63 @@ Where:
 
 ```text
 BridgeRisk/
-├── README.md                      # Project overview, methodology, and results
+├── README.md                      # Project overview, step-by-step workflow, and results
 ├── requirements.txt               # Python dependencies
 ├── environment.yml                # Conda environment specification
-├── .gitignore                     # Repository git ignore rules
+├── .gitignore                     # Git ignore rules
+├── .github/workflows/ci.yml       # Syntax check and pytest CI workflow
 ├── data/
 │   ├── README.md                  # Data source documentation
 │   └── processed/
-│       ├── train_2021_2024.parquet # Multi-year training transitions (13,618 records)
-│       └── test_2024_2025.parquet  # Out-of-time test set (4,558 bridges)
+│       ├── train_2021_2024.parquet # Training transitions (2021–2024)
+│       └── test_2024_2025.parquet  # Out-of-time test set (2024–2025)
+├── docs/
+│   ├── data_dictionary.md         # FHWA NBI field reference
+│   ├── methodology.md             # Modeling & scoring rationale
+│   └── limitations.md             # Engineering assumptions & caveats
 ├── src/
-│   ├── download_data.py           # Automated FHWA NBI download utility
-│   ├── inspect_data.py            # Inventory inspection and duplicate verification
-│   ├── prepare_data.py            # Data cleaning, feature creation, and chronological linking
-│   ├── train_models.py            # Trains Baseline, Random Forest, and XGBoost models
-│   ├── evaluate_models.py         # Out-of-time evaluation and performance visualization
-│   ├── explain_model.py           # SHAP global and local feature explanations
+│   ├── download_data.py           # FHWA NBI download utility (50 states + DC + PR)
+│   ├── inspect_data.py            # Inventory inspection and summary checks
+│   ├── prepare_data.py            # Cleaning, Fair/Good filtering, deltas, and linking
+│   ├── train_models.py            # Trains Logistic Regression, Random Forest, Calibrated XGBoost
+│   ├── evaluate_models.py         # Out-of-time evaluation and ROC/PR/CM plots
+│   ├── explain_model.py           # TreeSHAP global and local explanations
 │   └── prioritize_bridges.py      # Multi-attribute maintenance priority ranking
+├── tests/
+│   └── test_pipeline.py           # Unit tests for feature engineering and priority scoring
 ├── notebooks/
-│   └── bridge_risk_analysis.ipynb # Interactive exploratory analysis notebook
-├── figures/                       # Generated evaluation plots and SHAP charts
-└── reports/                       # Metrics CSVs, predictions, and priority rankings
+│   └── bridge_risk_analysis.ipynb # Exploratory analysis notebook
+├── figures/                       # Generated evaluation, priority, and SHAP plots
+└── reports/                       # Metrics CSVs, SHAP importances, and priority rankings
 ```
 
 ---
 
-## Running the Project & Data Acquisition
+## Running the Project
 
 ### 1. Setup Environment
 ```bash
-# Clone the repository
 git clone https://github.com/DKS-MANAGER/bridgerisk.git
 cd bridgerisk
-
-# Install Python dependencies
 pip install -r requirements.txt
 ```
 
-### 2. Download Data & Prepare Panel (Reproducible Workflow)
-Large raw NBI ASCII files and processed `.parquet` datasets are excluded from Git version control (`.gitignore`) to keep the repository lightweight. You can download and generate the complete nationwide dataset (2021–2025) with two commands:
-
+### 2. Download Data & Prepare Panels
+Raw NBI ASCII files and processed `.parquet` datasets are excluded via `.gitignore`. Generate the complete dataset (2021–2025) with:
 ```bash
-# 1. Download official FHWA NBI data (2021–2025 across all 50 states + DC + PR)
 python src/download_data.py
-
-# 2. Clean, compute degradation velocity features, and assemble train/test panels
 python src/prepare_data.py
 ```
 
-### 3. Run Pipeline (Train, Evaluate & Prioritize)
+### 3. Train, Evaluate, Explain & Prioritize
 ```bash
-# Train baseline models, Random Forest, and Calibrated XGBoost
 python src/train_models.py
-
-# Evaluate metrics (ROC-AUC, PR-AUC, Confusion Matrix) on 2024->2025 test set
 python src/evaluate_models.py
-
-# Compute TreeSHAP feature attribution plots
 python src/explain_model.py
-
-# Generate Structural Deck Maintenance Priority rankings
 python src/prioritize_bridges.py
+```
+
+### 4. Run Tests
+```bash
+pytest -v
 ```

@@ -14,6 +14,8 @@ import numpy as np
 import pandas as pd
 import shap
 
+from train_models import prepare_xgb_frame
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 MODELS_DIR = BASE_DIR / "models"
 PROCESSED_DIR = BASE_DIR / "data" / "processed"
@@ -27,41 +29,37 @@ def main():
 
     print("Loading models and test data...")
     model_wrapper = joblib.load(MODELS_DIR / "xgboost_model.joblib")
-    preprocessor = joblib.load(MODELS_DIR / "preprocessing_pipeline.joblib")
+    xgb_cats = joblib.load(MODELS_DIR / "xgb_categories.joblib")
     test_df = pd.read_parquet(PROCESSED_DIR / "test_2024_2025.parquet")
 
-    # If model is CalibratedClassifierCV, extract underlying base estimator
+    # Extract underlying XGBClassifier (handles FrozenEstimator inside CalibratedClassifierCV)
     if hasattr(model_wrapper, "calibrated_classifiers_"):
-        base_model = model_wrapper.calibrated_classifiers_[0].estimator
+        base_models = []
+        for c in model_wrapper.calibrated_classifiers_:
+            est = c.estimator
+            if hasattr(est, "estimator"):
+                est = est.estimator
+            base_models.append(est)
     elif hasattr(model_wrapper, "estimator"):
-        base_model = model_wrapper.estimator
+        est = model_wrapper.estimator
+        base_models = [est.estimator if hasattr(est, "estimator") else est]
     else:
-        base_model = model_wrapper
+        base_models = [model_wrapper]
 
-    feature_cols = [
-        c
-        for c in test_df.columns
-        if c
-        not in [
-            "bridge_id",
-            "state",
-            "target_deck_poor_next_year",
-            "target_deck_cond_next",
-            "target_deck_cond_2025",
-            "STATE_CODE_001",
-            "STRUCTURE_NUMBER_008",
-        ]
-    ]
-
-    # Sample for fast SHAP computation across nationwide dataset
+    # Sample for fast SHAP computation across dataset
     sample_df = test_df.sample(n=min(10000, len(test_df)), random_state=42).reset_index(drop=True)
-    X_sample = preprocessor.transform(sample_df[feature_cols])
-    feature_names = preprocessor.get_feature_names_out()
-    X_sample_df = pd.DataFrame(X_sample, columns=feature_names)
+    X_sample_df = prepare_xgb_frame(sample_df, cat_categories=xgb_cats)
+    feature_names = list(X_sample_df.columns)
 
     print(f"Computing TreeSHAP values for {len(X_sample_df):,d} sampled nationwide test bridges...")
-    explainer = shap.TreeExplainer(base_model)
-    shap_values = explainer.shap_values(X_sample_df)
+    shap_values_list = []
+    expected_values = []
+    for base_model in base_models:
+        explainer = shap.TreeExplainer(base_model)
+        shap_values_list.append(explainer.shap_values(X_sample_df))
+        expected_values.append(explainer.expected_value)
+    shap_values = np.mean(shap_values_list, axis=0)
+    expected_value = float(np.mean(expected_values))
 
     # 1. Global Mean |SHAP| Ranking Bar Plot
     print("Generating global feature importance plot...")
@@ -84,7 +82,7 @@ def main():
     print("Saved: figures/shap_summary.png")
 
     # 3. Local explanations: High-risk and Low-risk bridges
-    sample_df["predicted_proba"] = model_wrapper.predict_proba(X_sample)[:, 1]
+    sample_df["predicted_proba"] = model_wrapper.predict_proba(X_sample_df)[:, 1]
     high_risk_idx = int(sample_df["predicted_proba"].idxmax())
     low_risk_idx = int(sample_df["predicted_proba"].idxmin())
 
@@ -93,19 +91,19 @@ def main():
     low_id = sample_df.loc[low_risk_idx, "bridge_id"]
     low_state = sample_df.loc[low_risk_idx, "state"] if "state" in sample_df.columns else ""
 
-    print(f"High-risk bridge: {high_state}_{high_id} (prob={sample_df.loc[high_risk_idx, 'predicted_proba']:.3f})")
-    print(f"Low-risk bridge: {low_state}_{low_id} (prob={sample_df.loc[low_risk_idx, 'predicted_proba']:.3f})")
+    print(f"High-risk bridge: {high_id} (prob={sample_df.loc[high_risk_idx, 'predicted_proba']:.3f})")
+    print(f"Low-risk bridge: {low_id} (prob={sample_df.loc[low_risk_idx, 'predicted_proba']:.3f})")
 
     # High-risk force plot
     plt.figure(figsize=(12, 4))
     shap.force_plot(
-        explainer.expected_value,
+        expected_value,
         shap_values[high_risk_idx, :],
         X_sample_df.iloc[high_risk_idx, :],
         matplotlib=True,
         show=False,
     )
-    plt.title(f"SHAP Local Explanation: High-Risk Bridge ({high_state} {high_id})", fontsize=11)
+    plt.title(f"SHAP Local Explanation: High-Risk Bridge ({high_id})", fontsize=11)
     plt.tight_layout()
     plt.savefig(FIGURES_DIR / "shap_high_risk.png", dpi=150)
     plt.close()
@@ -114,13 +112,13 @@ def main():
     # Low-risk force plot
     plt.figure(figsize=(12, 4))
     shap.force_plot(
-        explainer.expected_value,
+        expected_value,
         shap_values[low_risk_idx, :],
         X_sample_df.iloc[low_risk_idx, :],
         matplotlib=True,
         show=False,
     )
-    plt.title(f"SHAP Local Explanation: Low-Risk Bridge ({low_state} {low_id})", fontsize=11)
+    plt.title(f"SHAP Local Explanation: Low-Risk Bridge ({low_id})", fontsize=11)
     plt.tight_layout()
     plt.savefig(FIGURES_DIR / "shap_low_risk.png", dpi=150)
     plt.close()
@@ -128,16 +126,15 @@ def main():
 
     # 4. Feature dependence plots
     print("Generating feature dependence plots...")
-    for col in ["num__DECK_COND_058", "num__bridge_age", "num__PERCENT_ADT_TRUCK_109", "num__delta_deck_1yr"]:
+    for col in ["DECK_COND_058", "bridge_age", "PERCENT_ADT_TRUCK_109", "delta_deck_1yr"]:
         if col in X_sample_df.columns:
-            clean_name = col.replace("num__", "")
             plt.figure(figsize=(8, 5))
-            shap.dependence_plot(col, shap_values, X_sample_df, show=False)
-            plt.title(f"SHAP Dependence: {clean_name}", fontsize=12)
+            shap.dependence_plot(col, shap_values, X_sample_df, interaction_index=None, show=False)
+            plt.title(f"SHAP Dependence: {col}", fontsize=12)
             plt.tight_layout()
-            plt.savefig(FIGURES_DIR / f"shap_dependence_{clean_name}.png", dpi=150)
+            plt.savefig(FIGURES_DIR / f"shap_dependence_{col}.png", dpi=150)
             plt.close()
-            print(f"Saved: figures/shap_dependence_{clean_name}.png")
+            print(f"Saved: figures/shap_dependence_{col}.png")
 
     # 5. Export feature importances
     importance_df = pd.DataFrame(

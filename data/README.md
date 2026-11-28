@@ -23,6 +23,6 @@ The script retrieves:
 - 2025: State delimited files (`{state}25.txt`) to `data/raw/extracted/2025/`.
 
 ## Preprocessed Data
-For immediate modeling without re-downloading raw archives, the repository includes pre-cleaned datasets:
-- `data/processed/train_2021_2024.parquet`: 13,618 consecutive annual transition pairs (2021→2022, 2022→2023, 2023→2024).
-- `data/processed/test_2024_2025.parquet`: 4,558 bridges for out-of-time evaluation (features from 2024, target from 2025).
+For immediate modeling without re-downloading raw archives, the pipeline generates:
+- `data/processed/train_2021_2024.parquet`: 837,139 consecutive annual transition pairs (2021→2022, 2022→2023, 2023→2024).
+- `data/processed/test_2024_2025.parquet`: 344,361 bridges for out-of-time evaluation (features from 2024, target from 2025).

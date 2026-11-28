@@ -1,5 +1,5 @@
 """
-Train Logistic Regression, Random Forest, and Calibrated XGBoost models on nationwide NBI data.
+Train Logistic Regression, Random Forest, and Calibrated XGBoost models on NBI data.
 
 Author: Divyansh Kumar Singh (DKS) · M.Tech Civil Engineering (Hydraulic), IIT Kanpur
 GitHub: https://github.com/DKS-MANAGER
@@ -13,6 +13,7 @@ import pandas as pd
 from sklearn.calibration import CalibratedClassifierCV
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import RandomForestClassifier
+from sklearn.frozen import FrozenEstimator
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import Pipeline
@@ -27,6 +28,11 @@ REPORTS_DIR = os.path.join(BASE_DIR, "reports")
 FEATURES = {
     "numerical": [
         "bridge_age",
+        "is_reconstructed",
+        "years_since_rehab",
+        "months_since_last_inspect",
+        "due_for_inspection",
+        "INSPECT_FREQ_MONTHS_091",
         "span_to_width_ratio",
         "est_lifetime_truck_passes",
         "delta_deck_1yr",
@@ -47,8 +53,13 @@ FEATURES = {
         "DECK_COND_058",
         "SUPERSTRUCTURE_COND_059",
         "SUBSTRUCTURE_COND_060",
+        "STRUCTURAL_EVAL_067",
+        "DECK_GEOMETRY_EVAL_068",
+        "POSTING_EVAL_070",
+        "DETOUR_KILOS_019",
     ],
     "categorical": [
+        "state",
         "STRUCTURE_KIND_043A",
         "STRUCTURE_TYPE_043B",
         "FUNCTIONAL_CLASS_026",
@@ -57,24 +68,16 @@ FEATURES = {
         "DECK_STRUCTURE_TYPE_107",
         "SURFACE_TYPE_108A",
         "DECK_PROTECTION_108C",
+        "WORK_PROPOSED_075A",
+        "DESIGN_LOAD_031",
     ],
 }
 
 
-def load_data(sample_train=None):
+def load_data():
     train_path = os.path.join(PROCESSED_DIR, "train_2021_2024.parquet")
     test_path = os.path.join(PROCESSED_DIR, "test_2024_2025.parquet")
-
-    train_df = pd.read_parquet(train_path)
-    test_df = pd.read_parquet(test_path)
-
-    if sample_train and len(train_df) > sample_train:
-        # Stratified sample to train efficiently while preserving positive rate
-        pos = train_df[train_df["target_deck_poor_next_year"] == 1]
-        neg = train_df[train_df["target_deck_poor_next_year"] == 0].sample(n=sample_train - len(pos), random_state=42)
-        train_df = pd.concat([pos, neg]).sample(frac=1.0, random_state=42).reset_index(drop=True)
-
-    return train_df, test_df
+    return pd.read_parquet(train_path), pd.read_parquet(test_path)
 
 
 def build_preprocessor():
@@ -88,38 +91,59 @@ def build_preprocessor():
     categorical_transformer = Pipeline(
         steps=[
             ("imputer", SimpleImputer(strategy="most_frequent")),
-            ("onehot", OneHotEncoder(handle_unknown="ignore", sparse_output=False)),
+            ("onehot", OneHotEncoder(handle_unknown="ignore")),
         ]
     )
 
-    preprocessor = ColumnTransformer(
+    return ColumnTransformer(
         transformers=[
             ("num", numerical_transformer, FEATURES["numerical"]),
             ("cat", categorical_transformer, FEATURES["categorical"]),
         ]
     )
 
-    return preprocessor
+
+def prepare_xgb_frame(df, cat_categories=None):
+    """Build XGBoost-native DataFrame preserving NaNs and using pandas category dtypes."""
+    num_cols = [c for c in FEATURES["numerical"] if c in df.columns]
+    cat_cols = [c for c in FEATURES["categorical"] if c in df.columns]
+    out = df[num_cols + cat_cols].copy()
+
+    for c in num_cols:
+        out[c] = pd.to_numeric(out[c], errors="coerce")
+
+    fitted_cats = {}
+    for c in cat_cols:
+        s = out[c].fillna("MISSING").astype(str).str.strip()
+        if cat_categories is None:
+            cats = sorted(s.unique().tolist())
+            fitted_cats[c] = cats
+        else:
+            cats = cat_categories[c]
+        out[c] = pd.Categorical(s, categories=cats)
+
+    return (out, fitted_cats) if cat_categories is None else out
 
 
-def get_model_params(y):
-    n_pos = int(y.sum())
-    n_neg = int(len(y) - n_pos)
-    scale_pos_weight = float(n_neg / n_pos) if n_pos > 0 else 1.0
-
-    params = {
+def get_model_params():
+    return {
         "xgboost": {
-            "n_estimators": 400,
-            "max_depth": 5,
-            "learning_rate": 0.04,
+            "n_estimators": 1500,
+            "max_depth": 4,
+            "learning_rate": 0.03,
             "subsample": 0.85,
             "colsample_bytree": 0.85,
-            "min_child_weight": 3,
+            "min_child_weight": 25,
+            "max_delta_step": 1,
             "gamma": 0.5,
+            "reg_lambda": 10.0,
+            "reg_alpha": 1.0,
             "random_state": 42,
             "objective": "binary:logistic",
-            "eval_metric": "logloss",
-            "scale_pos_weight": scale_pos_weight,
+            "eval_metric": "aucpr",
+            "early_stopping_rounds": 40,
+            "scale_pos_weight": 1.0,
+            "enable_categorical": True,
             "n_jobs": -1,
             "tree_method": "hist",
         },
@@ -137,50 +161,67 @@ def get_model_params(y):
         },
     }
 
-    return params, n_pos, n_neg
-
 
 def main():
     os.makedirs(MODELS_DIR, exist_ok=True)
     os.makedirs(REPORTS_DIR, exist_ok=True)
 
-    print("Loading nationwide data (1.8M transitions)...")
+    print("Loading data...")
     train_df, test_df = load_data()
 
-    X_train = train_df[FEATURES["numerical"] + FEATURES["categorical"]]
-    y_train = train_df["target_deck_poor_next_year"]
+    feature_cols = FEATURES["numerical"] + FEATURES["categorical"]
+    X_train_full = train_df[feature_cols]
+    y_train_full = train_df["target_deck_poor_next_year"]
 
-    print(f"Nationwide Training transitions: {len(X_train):,d}")
-    print(f"Nationwide Testing bridges: {len(test_df):,d}")
-    print(f"Positive poor class in train: {y_train.sum():,d} ({y_train.mean()*100:.2f}%)")
+    print(f"Training transitions: {len(X_train_full):,d}")
+    print(f"Testing bridges: {len(test_df):,d}")
+    print(f"Positive poor class in train: {y_train_full.sum():,d} ({y_train_full.mean()*100:.2f}%)")
 
-    print("\nBuilding preprocessor...")
+    print("\nBuilding baseline preprocessor...")
     preprocessor = build_preprocessor()
-    X_train_processed = preprocessor.fit_transform(X_train)
+    X_train_processed = preprocessor.fit_transform(X_train_full)
 
-    params, n_pos, n_neg = get_model_params(y_train)
-    print(f"Scale pos weight: {params['xgboost']['scale_pos_weight']:.2f}")
-
+    params = get_model_params()
     models = {}
 
     print("\n1. Training Logistic Regression Baseline...")
     lr = LogisticRegression(**params["logistic_regression"])
-    lr.fit(X_train_processed, y_train)
+    lr.fit(X_train_processed, y_train_full)
     models["logistic_regression"] = lr
 
-    print("2. Training Random Forest (Hist/Fast)...")
+    print("2. Training Random Forest...")
     rf = RandomForestClassifier(**params["random_forest"])
-    rf.fit(X_train_processed, y_train)
+    rf.fit(X_train_processed, y_train_full)
     models["random_forest"] = rf
 
-    print("3. Training Optimized XGBoost Classifier...")
-    xgb_base = XGBClassifier(**params["xgboost"])
-    xgb_base.fit(X_train_processed, y_train)
+    print("3. Training & Calibrating XGBoost (Chronological Early Stopping + Isotonic)...")
+    if "transition_year" in train_df.columns and (train_df["transition_year"] == 2023).any():
+        fit_mask = train_df["transition_year"] < 2023
+        val_mask = train_df["transition_year"] == 2023
+        fit_df, val_df = train_df[fit_mask], train_df[val_mask]
+    else:
+        split_idx = int(len(train_df) * 0.75)
+        fit_df, val_df = train_df.iloc[:split_idx], train_df.iloc[split_idx:]
 
-    print("4. Calibrating XGBoost Probabilities (Isotonic Regression)...")
-    # In modern scikit-learn, use 3-fold cross-validation calibration
-    calibrated_xgb = CalibratedClassifierCV(estimator=XGBClassifier(**params["xgboost"]), method="isotonic", cv=3)
-    calibrated_xgb.fit(X_train_processed, y_train)
+    X_xgb_fit, cat_categories = prepare_xgb_frame(fit_df)
+    y_xgb_fit = fit_df["target_deck_poor_next_year"]
+    X_xgb_val = prepare_xgb_frame(val_df, cat_categories=cat_categories)
+    y_xgb_val = val_df["target_deck_poor_next_year"]
+
+    xgb_base = XGBClassifier(**params["xgboost"])
+    xgb_base.fit(
+        X_xgb_fit,
+        y_xgb_fit,
+        eval_set=[(X_xgb_val, y_xgb_val)],
+        verbose=False,
+    )
+    print(f"   XGBoost best iteration: {xgb_base.best_iteration}")
+
+    calibrated_xgb = CalibratedClassifierCV(
+        estimator=FrozenEstimator(xgb_base),
+        method="isotonic",
+    )
+    calibrated_xgb.fit(X_xgb_val, y_xgb_val)
     models["xgboost"] = calibrated_xgb
 
     print("\nSaving trained models & pipeline...")
@@ -193,12 +234,16 @@ def main():
     joblib.dump(preprocessor, preprocessor_path)
     print(f"  Saved: {preprocessor_path}")
 
+    xgb_cats_path = os.path.join(MODELS_DIR, "xgb_categories.joblib")
+    joblib.dump(cat_categories, xgb_cats_path)
+    print(f"  Saved: {xgb_cats_path}")
+
     params_path = os.path.join(MODELS_DIR, "model_parameters.json")
     with open(params_path, "w") as f:
         json.dump(params, f, indent=2)
     print(f"  Saved: {params_path}")
 
-    print("\nNationwide training complete.")
+    print("\nTraining complete.")
 
 
 if __name__ == "__main__":

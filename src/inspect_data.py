@@ -13,7 +13,9 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 EXTRACT_DIR = BASE_DIR / "data" / "raw" / "extracted"
 REPORTS_DIR = BASE_DIR / "reports"
 
-STATES = ["ME", "HI", "DE"]
+from prepare_data import ALL_STATES
+
+STATES = ALL_STATES
 YEARS = [2021, 2022, 2023, 2024, 2025]
 
 CONDITION_COLS = [

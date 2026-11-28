@@ -13,10 +13,12 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import seaborn as sns
+from sklearn.calibration import calibration_curve
 from sklearn.metrics import (
     accuracy_score,
     average_precision_score,
     balanced_accuracy_score,
+    brier_score_loss,
     confusion_matrix,
     f1_score,
     precision_recall_curve,
@@ -26,7 +28,7 @@ from sklearn.metrics import (
     roc_curve,
 )
 
-from train_models import FEATURES
+from train_models import FEATURES, prepare_xgb_frame
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 PROCESSED_DIR = BASE_DIR / "data" / "processed"
@@ -42,13 +44,14 @@ def load_data_and_models():
     test_df = pd.read_parquet(test_path)
 
     preprocessor = joblib.load(MODELS_DIR / "preprocessing_pipeline.joblib")
+    xgb_cats = joblib.load(MODELS_DIR / "xgb_categories.joblib")
 
     models = {}
     for name in MODEL_NAMES:
         path = MODELS_DIR / f"{name}_model.joblib"
         models[name] = joblib.load(path)
 
-    return test_df, preprocessor, models
+    return test_df, preprocessor, xgb_cats, models
 
 
 def find_best_threshold(y_true, y_proba, target_recall=0.85):
@@ -68,6 +71,13 @@ def find_best_threshold(y_true, y_proba, target_recall=0.85):
     if not found:
         best_thresh = 0.5
     return max(best_thresh, 0.01)
+
+
+def recall_at_top_k(y_true, y_proba, frac):
+    n_top = max(1, int(np.ceil(len(y_true) * frac)))
+    top_idx = np.argsort(y_proba)[::-1][:n_top]
+    total_pos = int(np.sum(y_true))
+    return float(np.sum(np.asarray(y_true)[top_idx]) / total_pos) if total_pos > 0 else 0.0
 
 
 def evaluate_model(model, X, y, threshold=0.5, model_name=""):
@@ -90,6 +100,9 @@ def evaluate_model(model, X, y, threshold=0.5, model_name=""):
         "f1": f1_score(y, y_pred, zero_division=0),
         "roc_auc": roc_auc_score(y, y_proba) if len(np.unique(y)) > 1 else np.nan,
         "pr_auc": average_precision_score(y, y_proba) if len(np.unique(y)) > 1 else np.nan,
+        "brier_score": brier_score_loss(y, y_proba),
+        "recall_at_top_5pct": recall_at_top_k(y, y_proba, 0.05),
+        "recall_at_top_10pct": recall_at_top_k(y, y_proba, 0.10),
         "balanced_accuracy": balanced_accuracy_score(y, y_pred),
         "false_negatives": fn,
         "false_negative_rate": fn / (fn + tp) if (fn + tp) > 0 else 0,
@@ -102,30 +115,38 @@ def main():
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     FIGURES_DIR.mkdir(parents=True, exist_ok=True)
 
-    print("Loading nationwide data and models...")
-    test_df, preprocessor, models = load_data_and_models()
+    print("Loading data and models...")
+    test_df, preprocessor, xgb_cats, models = load_data_and_models()
 
     feature_cols = FEATURES["numerical"] + FEATURES["categorical"]
-    X_test = preprocessor.transform(test_df[feature_cols])
+    X_test_base = preprocessor.transform(test_df[feature_cols])
+    X_test_xgb = prepare_xgb_frame(test_df, cat_categories=xgb_cats)
     y_test = test_df["target_deck_poor_next_year"]
 
-    print(f"Nationwide Test bridges: {len(y_test):,d}")
+    print(f"Test bridges: {len(y_test):,d}")
     print(f"Positive class (Poor next year): {y_test.sum():,d} ({y_test.mean()*100:.2f}%)")
 
     all_metrics = []
     predictions = {}
 
+    train_path = PROCESSED_DIR / "train_2021_2024.parquet"
+    val_df = pd.read_parquet(train_path) if train_path.exists() else None
+    if val_df is not None and "transition_year" in val_df.columns and (val_df["transition_year"] == 2023).any():
+        val_df = val_df[val_df["transition_year"] == 2023]
+    X_val_xgb = prepare_xgb_frame(val_df, cat_categories=xgb_cats) if val_df is not None else None
+    y_val = val_df["target_deck_poor_next_year"] if val_df is not None else None
+
     for name in MODEL_NAMES:
-        print(f"\nEvaluating {name} across 619k nationwide test structures...")
+        print(f"\nEvaluating {name} across {len(y_test):,d} test structures...")
+        X_eval = X_test_xgb if name == "xgboost" else X_test_base
         threshold = 0.5
-        if name == "xgboost":
-            # Select optimal decision threshold
-            y_test_proba = models[name].predict_proba(X_test)[:, 1]
-            threshold = find_best_threshold(y_test, y_test_proba, target_recall=0.88)
-            print(f"  Selected calibrated decision threshold: {threshold:.3f}")
+        if name == "xgboost" and X_val_xgb is not None:
+            y_val_proba = models[name].predict_proba(X_val_xgb)[:, 1]
+            threshold = find_best_threshold(y_val, y_val_proba, target_recall=0.70)
+            print(f"  Selected calibrated decision threshold (from 2023->2024 val): {threshold:.4f}")
 
         metrics, y_pred, y_proba, cm = evaluate_model(
-            models[name], X_test, y_test, threshold, name
+            models[name], X_eval, y_test, threshold, name
         )
         all_metrics.append(metrics)
         predictions[name] = {"pred": y_pred, "proba": y_proba}
@@ -136,11 +157,23 @@ def main():
         print(f"  F1-Score:  {metrics['f1']:.4f}")
         print(f"  ROC-AUC:   {metrics['roc_auc']:.4f}")
         print(f"  PR-AUC:    {metrics['pr_auc']:.4f}")
+        print(f"  Brier:     {metrics['brier_score']:.5f} | Recall@5%: {metrics['recall_at_top_5pct']:.3f} | Recall@10%: {metrics['recall_at_top_10pct']:.3f}")
         print(f"  False Negatives: {metrics['false_negatives']} (FNR: {metrics['false_negative_rate']:.1%})")
 
     metrics_df = pd.DataFrame(all_metrics)
     metrics_df.to_csv(REPORTS_DIR / "model_metrics.csv", index=False)
     print("\nSaved metrics to reports/model_metrics.csv")
+
+    if "was_reinspected_next_year" in test_df.columns:
+        re_mask = test_df["was_reinspected_next_year"] == 1
+        if re_mask.any():
+            re_metrics = []
+            for idx, name in enumerate(MODEL_NAMES):
+                X_re = X_test_xgb[re_mask] if name == "xgboost" else X_test_base[re_mask.values]
+                m_re, _, _, _ = evaluate_model(models[name], X_re, y_test[re_mask], all_metrics[idx]["threshold"], name)
+                re_metrics.append(m_re)
+            pd.DataFrame(re_metrics).to_csv(REPORTS_DIR / "model_metrics_reinspected.csv", index=False)
+            print(f"Saved reinspected-only metrics ({re_mask.sum():,d} bridges) to reports/model_metrics_reinspected.csv")
 
     cm_data = []
     for name in MODEL_NAMES:
@@ -199,6 +232,21 @@ def main():
     plt.savefig(FIGURES_DIR / "precision_recall_curve.png", dpi=150)
     plt.close()
     print("Saved PR curve to figures/precision_recall_curve.png")
+
+    # Calibration Reliability Curve
+    fig, ax = plt.subplots(figsize=(7, 5.5))
+    for name in MODEL_NAMES:
+        prob_true, prob_pred = calibration_curve(y_test, predictions[name]["proba"], n_bins=10, strategy="quantile")
+        ax.plot(prob_pred, prob_true, marker="o", label=name, lw=2)
+    ax.plot([0, 1], [0, 1], "k--", label="Perfectly Calibrated", alpha=0.7)
+    ax.set_xlabel("Mean Predicted Probability")
+    ax.set_ylabel("Observed Positive Fraction")
+    ax.set_title("Probability Calibration Curve (Quantile Bins)", fontsize=12)
+    ax.legend(loc="upper left")
+    plt.tight_layout()
+    plt.savefig(FIGURES_DIR / "calibration_curve.png", dpi=150)
+    plt.close()
+    print("Saved calibration curve to figures/calibration_curve.png")
 
     print("\nEvaluation complete.")
 

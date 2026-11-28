@@ -52,17 +52,11 @@ def calculate_structural_consequence(df):
     c_capacity = np.where(opr < 20.0, 1.5, np.where(opr < 30.0, 1.2, 1.0))
 
     # 3. Superstructure & Substructure condition support (Items 59 & 60)
-    def get_min_support(row):
-        vals = []
-        for col in ["SUPERSTRUCTURE_COND_059", "SUBSTRUCTURE_COND_060"]:
-            if col in row and pd.notna(row[col]):
-                try:
-                    vals.append(float(str(row[col]).strip()))
-                except ValueError:
-                    pass
-        return min(vals) if vals else 7.0
-
-    min_support = df.apply(get_min_support, axis=1)
+    support_cols = [c for c in ["SUPERSTRUCTURE_COND_059", "SUBSTRUCTURE_COND_060"] if c in df.columns]
+    if support_cols:
+        min_support = df[support_cols].apply(pd.to_numeric, errors="coerce").min(axis=1).fillna(7.0)
+    else:
+        min_support = pd.Series(7.0, index=df.index)
     c_support = np.where(min_support <= 4.0, 1.4, np.where(min_support <= 5.0, 1.2, 1.0))
 
     structural_consequence = c_service * c_capacity * c_support
@@ -75,24 +69,11 @@ def main():
 
     print("Loading model and test data...")
     model = joblib.load(MODELS_DIR / "xgboost_model.joblib")
-    preprocessor = joblib.load(MODELS_DIR / "preprocessing_pipeline.joblib")
+    xgb_cats = joblib.load(MODELS_DIR / "xgb_categories.joblib")
     test_df = pd.read_parquet(PROCESSED_DIR / "test_2024_2025.parquet")
 
-    feature_cols = [
-        c
-        for c in test_df.columns
-        if c
-        not in [
-            "bridge_id",
-            "state",
-            "target_deck_poor_next_year",
-            "target_deck_cond_next",
-            "target_deck_cond_2025",
-            "STATE_CODE_001",
-            "STRUCTURE_NUMBER_008",
-        ]
-    ]
-    X_test = preprocessor.transform(test_df[feature_cols])
+    from train_models import prepare_xgb_frame
+    X_test = prepare_xgb_frame(test_df, cat_categories=xgb_cats)
 
     print("Predicting probabilities of deterioration to poor condition...")
     test_df["P_poor_next_year"] = model.predict_proba(X_test)[:, 1]
@@ -184,7 +165,7 @@ def main():
     # 2. Top 20 bridges horizontal bar chart
     top20 = test_df.head(20)
     plt.figure(figsize=(10, 7))
-    labels = top20["bridge_id"] if "state" not in top20.columns else top20["state"] + "_" + top20["bridge_id"]
+    labels = top20["bridge_id"]
     plt.barh(range(len(top20)), top20["structural_priority_score"][::-1], color="#2b5c8f")
     plt.yticks(range(len(top20)), labels[::-1])
     plt.xlabel("Structural Deck Maintenance Priority Score")

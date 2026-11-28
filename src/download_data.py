@@ -12,7 +12,9 @@ import zipfile
 
 import requests
 
-STATES = ["ME", "HI", "DE"]
+from prepare_data import ALL_STATES
+
+STATES = ALL_STATES
 YEARS = [2021, 2022, 2023, 2024, 2025]
 BASE_URL = "https://www.fhwa.dot.gov/bridge/nbi"
 
@@ -45,29 +47,32 @@ def download_zip(file_info):
     print(f"ZIP URL: {zip_url}")
 
     session = requests.Session()
-    print("  Accessing disclaimer page to obtain session cookie...")
-    resp = session.get(disclaimer_url, timeout=60)
-    if resp.status_code != 200:
-        raise RuntimeError(f"Failed to access disclaimer page: HTTP {resp.status_code}")
+    if not os.path.exists(download_path):
+        print("  Accessing disclaimer page to obtain session cookie...")
+        resp = session.get(disclaimer_url, timeout=60)
+        if resp.status_code != 200:
+            raise RuntimeError(f"Failed to access disclaimer page: HTTP {resp.status_code}")
 
-    print("  Downloading ZIP...")
-    resp = session.get(zip_url, stream=True, timeout=120)
-    if resp.status_code != 200:
-        raise RuntimeError(f"Failed to download ZIP: HTTP {resp.status_code}")
+        print("  Downloading ZIP...")
+        resp = session.get(zip_url, stream=True, timeout=120)
+        if resp.status_code != 200:
+            raise RuntimeError(f"Failed to download ZIP: HTTP {resp.status_code}")
 
-    os.makedirs(os.path.dirname(download_path), exist_ok=True)
-    total = 0
-    with open(download_path, "wb") as f:
-        for chunk in resp.iter_content(chunk_size=8192):
-            if chunk:
-                f.write(chunk)
-                total += len(chunk)
+        os.makedirs(os.path.dirname(download_path), exist_ok=True)
+        total = 0
+        with open(download_path, "wb") as f:
+            for chunk in resp.iter_content(chunk_size=8192):
+                if chunk:
+                    f.write(chunk)
+                    total += len(chunk)
 
-    size_mb = total / (1024 * 1024)
-    checksum = sha256_file(download_path)
-    print(f"  Saved to: {download_path}")
-    print(f"  Size: {size_mb:.2f} MB")
-    print(f"  SHA256: {checksum}")
+        size_mb = total / (1024 * 1024)
+        checksum = sha256_file(download_path)
+        print(f"  Saved to: {download_path}")
+        print(f"  Size: {size_mb:.2f} MB")
+        print(f"  SHA256: {checksum}")
+    else:
+        print(f"  Using cached ZIP: {download_path}")
 
     os.makedirs(extract_dir_year, exist_ok=True)
     print(f"  Extracting {inner_filename}...")

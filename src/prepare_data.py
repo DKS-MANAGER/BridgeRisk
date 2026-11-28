@@ -50,6 +50,11 @@ NUMERIC_COLS = [
     "INVENTORY_RATING_066",
     "DECK_AREA",
     "TRAFFIC_LANES_ON_028A",
+    "INSPECT_FREQ_MONTHS_091",
+    "STRUCTURAL_EVAL_067",
+    "DECK_GEOMETRY_EVAL_068",
+    "POSTING_EVAL_070",
+    "DETOUR_KILOS_019",
 ]
 
 CATEGORICAL_COLS = [
@@ -61,6 +66,8 @@ CATEGORICAL_COLS = [
     "DECK_STRUCTURE_TYPE_107",
     "SURFACE_TYPE_108A",
     "DECK_PROTECTION_108C",
+    "WORK_PROPOSED_075A",
+    "DESIGN_LOAD_031",
 ]
 
 
@@ -104,10 +111,38 @@ def prepare_state_year(df, state, year):
         if col in df.columns:
             df[col] = pd.to_numeric(df[col], errors="coerce")
 
-    # 1. Structural Age
+    # 1. Structural Age & Rehabilitation
     if "YEAR_BUILT_027" in df.columns:
         df["bridge_age"] = year - df["YEAR_BUILT_027"]
         df.loc[df["bridge_age"] < 0, "bridge_age"] = np.nan
+
+    if "YEAR_RECONSTRUCTED_106" in df.columns and "YEAR_BUILT_027" in df.columns:
+        rehab_yr = df["YEAR_RECONSTRUCTED_106"]
+        has_rehab = rehab_yr.notna() & (rehab_yr > 1900) & (rehab_yr <= year)
+        df["is_reconstructed"] = has_rehab.astype(int)
+        effective_yr = np.where(has_rehab, rehab_yr, df["YEAR_BUILT_027"])
+        df["years_since_rehab"] = year - effective_yr
+        df.loc[df["years_since_rehab"] < 0, "years_since_rehab"] = np.nan
+
+    # 1b. Inspection Cycle & Lag (DATE_OF_INSPECT_090 is MMYY, e.g. 223.0 -> Feb 2023)
+    if "DATE_OF_INSPECT_090" in df.columns:
+        raw_insp = pd.to_numeric(df["DATE_OF_INSPECT_090"], errors="coerce")
+        insp_month = np.floor(raw_insp / 100.0)
+        insp_yy = raw_insp % 100.0
+        valid_insp = raw_insp.notna() & (insp_month >= 1) & (insp_month <= 12)
+        insp_year = np.where(insp_yy <= 30, 2000.0 + insp_yy, 1900.0 + insp_yy)
+        months_since = (year * 12.0 + 6.0) - (insp_year * 12.0 + insp_month)
+        df["months_since_last_inspect"] = np.where(valid_insp & (months_since >= 0), months_since, np.nan)
+        if "INSPECT_FREQ_MONTHS_091" in df.columns:
+            freq = df["INSPECT_FREQ_MONTHS_091"]
+            df["due_for_inspection"] = np.where(
+                pd.notna(df["months_since_last_inspect"]) & freq.notna(),
+                (df["months_since_last_inspect"] + 12.0 >= freq).astype(float),
+                np.nan,
+            )
+
+    if "WORK_PROPOSED_075A" in df.columns:
+        df["WORK_PROPOSED_075A"] = df["WORK_PROPOSED_075A"].fillna("NONE").astype(str).str.strip()
 
     # 2. Deck Slenderness Ratio (Span-to-Width)
     if "MAX_SPAN_LEN_MT_048" in df.columns and "DECK_WIDTH_MT_052" in df.columns:
@@ -132,9 +167,9 @@ def compute_longitudinal_deltas(t_df, prev_dfs, current_year):
         p1.columns = ["bridge_id", "deck_cond_prev1"]
         t_df = t_df.merge(p1, on="bridge_id", how="left")
         t_df["delta_deck_1yr"] = t_df["DECK_COND_058"] - t_df["deck_cond_prev1"]
-        t_df.drop(columns=["deck_cond_prev1"], inplace=True)
+        t_df = t_df.drop(columns=["deck_cond_prev1"])
     else:
-        t_df["delta_deck_1yr"] = 0.0
+        t_df["delta_deck_1yr"] = np.nan
 
     prev_year_2 = current_year - 2
     if prev_year_2 in prev_dfs:
@@ -142,9 +177,9 @@ def compute_longitudinal_deltas(t_df, prev_dfs, current_year):
         p2.columns = ["bridge_id", "deck_cond_prev2"]
         t_df = t_df.merge(p2, on="bridge_id", how="left")
         t_df["delta_deck_2yr"] = t_df["DECK_COND_058"] - t_df["deck_cond_prev2"]
-        t_df.drop(columns=["deck_cond_prev2"], inplace=True)
+        t_df = t_df.drop(columns=["deck_cond_prev2"])
     else:
-        t_df["delta_deck_2yr"] = 0.0
+        t_df["delta_deck_2yr"] = np.nan
 
     return t_df
 
@@ -182,13 +217,26 @@ def main():
         if 2024 in dfs and 2025 in dfs:
             test_ids = set(dfs[2024]["bridge_id"]) & set(dfs[2025]["bridge_id"])
             test_df = dfs[2024][dfs[2024]["bridge_id"].isin(test_ids)].copy()
-            target_2025 = dfs[2025][["bridge_id", "DECK_COND_058"]].copy()
-            target_2025.columns = ["bridge_id", "target_deck_cond_next"]
+            target_cols_next = ["bridge_id", "DECK_COND_058"]
+            if "DATE_OF_INSPECT_090" in dfs[2025].columns:
+                target_cols_next.append("DATE_OF_INSPECT_090")
+            target_2025 = dfs[2025][target_cols_next].copy()
+            rename_next = {"DECK_COND_058": "target_deck_cond_next", "DATE_OF_INSPECT_090": "inspect_date_next"}
+            target_2025 = target_2025.rename(columns=rename_next)
             test_df = test_df.merge(target_2025, on="bridge_id", how="inner")
-            test_df["target_deck_poor_next_year"] = test_df["target_deck_cond_next"].apply(
-                lambda x: 1 if pd.notna(x) and x <= 4 else 0
-            )
+            if "inspect_date_next" in test_df.columns and "DATE_OF_INSPECT_090" in test_df.columns:
+                test_df["was_reinspected_next_year"] = (
+                    test_df["inspect_date_next"].astype(str).str.strip()
+                    != test_df["DATE_OF_INSPECT_090"].astype(str).str.strip()
+                ).astype(int)
+                test_df = test_df.drop(columns=["inspect_date_next"])
+            else:
+                test_df["was_reinspected_next_year"] = 1
+            # Exclude non-deck structures (NaN) and decks already in Poor condition (<= 4)
+            test_df = test_df[test_df["DECK_COND_058"].notna() & (test_df["DECK_COND_058"] > 4) & test_df["target_deck_cond_next"].notna()].copy()
+            test_df["target_deck_poor_next_year"] = (test_df["target_deck_cond_next"] <= 4).astype(int)
             test_df = compute_longitudinal_deltas(test_df, dfs, 2024)
+            test_df["transition_year"] = 2024
             test_df["state"] = state
             all_state_tests.append(test_df)
 
@@ -198,13 +246,26 @@ def main():
             if y_curr in dfs and y_next in dfs:
                 common_ids = set(dfs[y_curr]["bridge_id"]) & set(dfs[y_next]["bridge_id"])
                 t_df = dfs[y_curr][dfs[y_curr]["bridge_id"].isin(common_ids)].copy()
-                t_next = dfs[y_next][["bridge_id", "DECK_COND_058"]].copy()
-                t_next.columns = ["bridge_id", "target_deck_cond_next"]
+                t_cols_next = ["bridge_id", "DECK_COND_058"]
+                if "DATE_OF_INSPECT_090" in dfs[y_next].columns:
+                    t_cols_next.append("DATE_OF_INSPECT_090")
+                t_next = dfs[y_next][t_cols_next].copy()
+                t_next = t_next.rename(columns={"DECK_COND_058": "target_deck_cond_next", "DATE_OF_INSPECT_090": "inspect_date_next"})
                 t_df = t_df.merge(t_next, on="bridge_id", how="inner")
-                t_df["target_deck_poor_next_year"] = t_df["target_deck_cond_next"].apply(
-                    lambda x: 1 if pd.notna(x) and x <= 4 else 0
-                )
+                if "inspect_date_next" in t_df.columns and "DATE_OF_INSPECT_090" in t_df.columns:
+                    t_df["was_reinspected_next_year"] = (
+                        t_df["inspect_date_next"].astype(str).str.strip()
+                        != t_df["DATE_OF_INSPECT_090"].astype(str).str.strip()
+                    ).astype(int)
+                    t_df = t_df.drop(columns=["inspect_date_next"])
+                    t_df = t_df[t_df["was_reinspected_next_year"] == 1].copy()
+                else:
+                    t_df["was_reinspected_next_year"] = 1
+                # Exclude non-deck structures (NaN) and decks already in Poor condition (<= 4)
+                t_df = t_df[t_df["DECK_COND_058"].notna() & (t_df["DECK_COND_058"] > 4) & t_df["target_deck_cond_next"].notna()].copy()
+                t_df["target_deck_poor_next_year"] = (t_df["target_deck_cond_next"] <= 4).astype(int)
                 t_df = compute_longitudinal_deltas(t_df, dfs, y_curr)
+                t_df["transition_year"] = y_curr
                 t_df["state"] = state
                 all_state_trains.append(t_df)
 
