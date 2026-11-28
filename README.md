@@ -99,12 +99,21 @@ Input features (21 numerical + 8 categorical) map FHWA NBI fields to deck wear, 
 
 ---
 
-## Models
+## Models & Parameter Choices
 
-Three models are trained using the same `ColumnTransformer` preprocessing pipeline:
-1. **Logistic Regression:** Linear baseline with `class_weight="balanced"` and `max_iter=1000`.
-2. **Random Forest:** Non-linear ensemble (`n_estimators=200`, `max_depth=12`, `class_weight="balanced"`).
-3. **Calibrated XGBoost:** Histogram-based gradient boosting (`tree_method="hist"`, `n_estimators=400`, `max_depth=5`, `learning_rate=0.04`, `subsample=0.85`, `colsample_bytree=0.85`, `min_child_weight=3`, `gamma=0.5`, `scale_pos_weight=n_neg/n_pos`) wrapped in 3-fold isotonic `CalibratedClassifierCV`.
+Three models are compared on the same chronological split:
+
+| Model | How It Learns | Handling Imbalance & Missing Data | Role in Benchmark |
+|---|---|---|---|
+| **Logistic Regression** | Single linear hyperplane over scaled + one-hot features | `class_weight="balanced"`, median/mode imputation | Interpretable linear baseline (`ROC-AUC 0.8997`, `Brier 0.12530`) |
+| **Random Forest** | 200 independent trees (`max_depth=12`) averaged in parallel | `class_weight="balanced"`, median/mode imputation | Non-linear bagging baseline (`ROC-AUC 0.9061`, `Brier 0.08807`) |
+| **Calibrated XGBoost** | Sequential gradient-boosted trees (`max_depth=4`, `lr=0.03`) + Isotonic Calibration | Native `NaN` & `enable_categorical=True`, `scale_pos_weight=1.0` + `FrozenEstimator` | Primary model (`Brier 0.00303`, `Recall@10% 0.714`) |
+
+### Why XGBoost Was Tuned This Way
+- **Unweighted `scale_pos_weight=1.0` + Chronological Isotonic Calibration (`FrozenEstimator` on `2023→2024`):** Heavy `scale_pos_weight` (~`150–277`) pushes raw log-odds toward `1.0` and distorts probabilities. Training unweighted and calibrating post-hoc on an unseen validation year cuts Brier score to **`0.00303`** (29× better calibrated than Random Forest), making `P(Poor) × Consequence` priority scores reliable.
+- **Native `NaN` & Categorical Splits (`enable_categorical=True`):** Unlike Logistic Regression and Random Forest (which require median imputation), XGBoost routes missing values (`NaN` in `delta_deck_1yr` / `delta_deck_2yr` when prior-year history is absent) directly, preserving the distinction between "no prior inspection" and "zero change".
+- **Early Stopping on PR-AUC (`eval_metric="aucpr"`, `early_stopping_rounds=40`):** Stops training at iteration `141` based on `2023→2024` validation PR-AUC rather than fixed epochs.
+- **Conservative Regularization (`min_child_weight=25`, `max_delta_step=1`, `reg_lambda=10.0`, `reg_alpha=1.0`):** At `0.65%` training prevalence, `min_child_weight=25` stops trees from splitting on tiny 2–3 bridge pockets, and `max_delta_step=1` stabilizes leaf updates—producing the best **Recall@10% (`71.4%`)** and **F1 (`0.0436`)**.
 
 ---
 
@@ -184,12 +193,21 @@ Where:
 
 ---
 
-## Limitations & Engineering Notes
+## Limitations & Why Recall/Precision Have a Ceiling
 
-1. **Subjective Condition Ratings:** NBI condition ratings (0–9) reflect visual inspector assessments rather than direct physical sensor measurements (half-cell potential, concrete resistivity, UPV).
-2. **One-Year Horizon:** Predicts transitions over a single year; multi-year Markov or survival curves require longer continuous tracking.
-3. **Missing Archive Years & Unrecorded Repairs:** Some states lack certain annual archives in FHWA ZIPs, and localized patch repairs between inspections can introduce label noise.
-4. **Screening Tool Only:** Intended to prioritize inspection schedules and maintenance budgets—not to replace certified Professional Engineer (PE) structural evaluations or load ratings.
+1. **Extreme Class Imbalance (`0.31%` Annual Transition Rate):** Out of `344,361` Fair/Good bridges in 2024, only `1,051` (`~1 in 327`) dropped to Poor in 2025. Even with `Recall@10% = 71.4%` (`720 / 1,051` caught at threshold `0.0249`), flagging ~9% of the inventory naturally produces ~31k false positives (`2.25%` precision).
+2. **Subjective Visual Ratings:** NBI condition ratings (0–9) reflect inspector judgment rather than continuous NDE measurements (half-cell potential, concrete resistivity, UPV), creating label noise around the `5 → 4` boundary.
+3. **Biennial Inspection Cycle & Unrecorded Repairs:** 89% of bridges are inspected every 24 months rather than annually, and localized deck patching/sealing between inspections is not consistently recorded in NBI.
+4. **Missing Environmental Exposure Data:** NBI does not include de-icing salt application rates, freeze-thaw cycle counts, or local drainage conditions, so `state` acts only as a coarse regional proxy.
+5. **Screening Tool Only:** Intended to prioritize inspection schedules and NDE testing—not to replace certified Professional Engineer (PE) structural evaluations or load ratings.
+
+---
+
+## Future Work
+
+- **2-Year Prediction Horizon (`t → t+2`):** Aligning the target window with the standard 24-month NBI inspection cycle to double positive prevalence and reduce off-year copy-forward noise.
+- **Climate & Salt-Exposure Joins:** Integrating NOAA freeze-thaw cycle counts, precipitation, and state DOT winter de-icing salt usage by bridge coordinates (`LAT_016`, `LONG_017`).
+- **Time-to-Event / Markov Survival Modeling:** Modeling multi-year hazard rates (`5 → 4`, `6 → 4`) instead of a single binary 1-year cutoff.
 
 ---
 

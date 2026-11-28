@@ -132,46 +132,53 @@ def main():
     print(test_df[preview_cols].head(10).to_string(index=False))
 
     # 1. Distribution of predicted risk by priority class
-    plt.figure(figsize=(9, 5))
-    plt.hist(
+    fig, ax = plt.subplots(figsize=(7.5, 4.5))
+    ax.hist(
         test_df[test_df["priority_class"] == "High"]["P_poor_next_year"],
-        bins=20,
+        bins=25,
         alpha=0.7,
-        label="High Priority (Top 10%)",
+        label="High (Top 10%)",
         color="#d9534f",
     )
-    plt.hist(
+    ax.hist(
         test_df[test_df["priority_class"] == "Medium"]["P_poor_next_year"],
-        bins=20,
+        bins=25,
         alpha=0.7,
-        label="Medium Priority (Next 20%)",
+        label="Medium (Next 20%)",
         color="#f0ad4e",
     )
-    plt.hist(
+    ax.hist(
         test_df[test_df["priority_class"] == "Low"]["P_poor_next_year"],
-        bins=20,
+        bins=25,
         alpha=0.7,
-        label="Low Priority (Remaining 70%)",
+        label="Low (Remaining 70%)",
         color="#5cb85c",
     )
-    plt.xlabel("Predicted Probability of Poor Deck Next Year P(Poor)")
-    plt.ylabel("Number of Bridges")
-    plt.title("Structural Risk Distribution by Maintenance Priority Class")
-    plt.legend()
+    ax.set_xlabel("Predicted Probability P(Poor)", fontsize=10)
+    ax.set_ylabel("Number of Bridges", fontsize=10)
+    ax.set_title("Risk Distribution by Priority Class", fontsize=11, pad=8)
+    ax.grid(True, alpha=0.25)
+    ax.spines["top"].set_visible(False)
+    ax.spines["right"].set_visible(False)
+    ax.legend(frameon=False, fontsize=9)
     plt.tight_layout()
-    plt.savefig(FIGURES_DIR / "predicted_risk_distribution.png", dpi=150)
+    plt.savefig(FIGURES_DIR / "predicted_risk_distribution.png", dpi=300, bbox_inches="tight")
     plt.close()
 
     # 2. Top 20 bridges horizontal bar chart
     top20 = test_df.head(20)
-    plt.figure(figsize=(10, 7))
+    fig, ax = plt.subplots(figsize=(8.5, 6.0))
     labels = top20["bridge_id"]
-    plt.barh(range(len(top20)), top20["structural_priority_score"][::-1], color="#2b5c8f")
-    plt.yticks(range(len(top20)), labels[::-1])
-    plt.xlabel("Structural Deck Maintenance Priority Score")
-    plt.title("Top 20 Priority Bridges (2025 Out-of-Time Test)")
+    ax.barh(range(len(top20)), top20["structural_priority_score"][::-1], color="#2b5c8f")
+    ax.set_yticks(range(len(top20)))
+    ax.set_yticklabels(labels[::-1], fontsize=8.5)
+    ax.set_xlabel("Priority Score", fontsize=10)
+    ax.set_title("Top 20 Priority Bridges (2025)", fontsize=11, pad=8)
+    ax.grid(True, axis="x", alpha=0.25)
+    ax.spines["top"].set_visible(False)
+    ax.spines["right"].set_visible(False)
     plt.tight_layout()
-    plt.savefig(FIGURES_DIR / "top20_priority.png", dpi=150)
+    plt.savefig(FIGURES_DIR / "top20_priority.png", dpi=300, bbox_inches="tight")
     plt.close()
     print("Visualizations saved to figures/")
 

@@ -18,9 +18,7 @@ ENV/
 Thumbs.db
 
 # Raw and processed NBI data
-data/raw/downloads/
-data/raw/extracted/
-data/processed/
+data/
 *.parquet
 *.zip
 *.7z

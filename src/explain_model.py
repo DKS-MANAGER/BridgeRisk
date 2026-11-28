@@ -63,21 +63,21 @@ def main():
 
     # 1. Global Mean |SHAP| Ranking Bar Plot
     print("Generating global feature importance plot...")
-    plt.figure(figsize=(10, 8))
-    shap.summary_plot(shap_values, X_sample_df, plot_type="bar", show=False, max_display=15)
-    plt.title("SHAP Feature Importance (Nationwide XGBoost)", fontsize=13)
+    plt.figure(figsize=(8.5, 6.0))
+    shap.summary_plot(shap_values, X_sample_df, plot_type="bar", show=False, max_display=12)
+    plt.title("Global Feature Importance (Mean |SHAP|)", fontsize=11, pad=8)
     plt.tight_layout()
-    plt.savefig(FIGURES_DIR / "shap_bar.png", dpi=150)
+    plt.savefig(FIGURES_DIR / "shap_bar.png", dpi=300, bbox_inches="tight")
     plt.close()
     print("Saved: figures/shap_bar.png")
 
     # 2. Global Beeswarm Summary Plot
     print("Generating SHAP summary beeswarm plot...")
-    plt.figure(figsize=(10, 8))
-    shap.summary_plot(shap_values, X_sample_df, show=False, max_display=15)
-    plt.title("SHAP Summary Plot (Feature Impact on Poor Deck Prediction)", fontsize=13)
+    plt.figure(figsize=(8.5, 6.0))
+    shap.summary_plot(shap_values, X_sample_df, show=False, max_display=12)
+    plt.title("SHAP Feature Impact", fontsize=11, pad=8)
     plt.tight_layout()
-    plt.savefig(FIGURES_DIR / "shap_summary.png", dpi=150)
+    plt.savefig(FIGURES_DIR / "shap_summary.png", dpi=300, bbox_inches="tight")
     plt.close()
     print("Saved: figures/shap_summary.png")
 
