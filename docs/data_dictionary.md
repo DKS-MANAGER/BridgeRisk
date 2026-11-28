@@ -10,9 +10,9 @@ Reference guide for Federal Highway Administration (FHWA) National Bridge Invent
 ## 1. Bridge Identification
 | Field Name | NBI Item | Description | Format / Units |
 |:---|:---:|:---|:---|
-| `STATE_CODE_001` | 1 | State FIPS code (23 = Maine, 15 = Hawaii, 10 = Delaware) | 2-digit string |
+| `STATE_CODE_001` | 1 | State FIPS code (e.g., 26 = Michigan, 39 = Ohio, 42 = Pennsylvania) | 2-digit string |
 | `STRUCTURE_NUMBER_008` | 8 | Unique structure identifier within state | Text string |
-| `bridge_id` | Derived | State code + Structure number compound key | E.g., `ME_0833` |
+| `bridge_id` | Derived | State code + Structure number compound key | E.g., `MI_000000000006320` |
 
 ---
 
