@@ -1,9 +1,4 @@
-"""
-Clean, normalize, and prepare nationwide 50-State NBI data (2021–2025) with longitudinal degradation dynamics.
-
-Author: Divyansh Kumar Singh (DKS) · M.Tech Civil Engineering (Hydraulic), IIT Kanpur
-GitHub: https://github.com/DKS-MANAGER
-"""
+"""Clean, normalize, and prepare nationwide NBI data (2021-2025) with longitudinal condition deltas."""
 
 import glob
 import os

@@ -1,9 +1,4 @@
-"""
-Train Logistic Regression, Random Forest, and Calibrated XGBoost models on NBI data.
-
-Author: Divyansh Kumar Singh (DKS) · M.Tech Civil Engineering (Hydraulic), IIT Kanpur
-GitHub: https://github.com/DKS-MANAGER
-"""
+"""Train Logistic Regression, Random Forest, and Calibrated XGBoost models on NBI data."""
 
 import json
 import os

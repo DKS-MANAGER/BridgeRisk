@@ -1,9 +1,4 @@
-"""
-Generate SHAP explanations for XGBoost model predictions.
-
-Author: Divyansh Kumar Singh (DKS) · M.Tech Civil Engineering (Hydraulic), IIT Kanpur
-GitHub: https://github.com/DKS-MANAGER
-"""
+"""Generate TreeSHAP feature attributions and dependence plots for XGBoost model predictions."""
 
 import os
 from pathlib import Path

@@ -1,18 +1,4 @@
-"""
-Rank bridges by maintenance priority using model predictions and structural consequence factors.
-
-Structural Priority Score = P(Poor Deck Next Year) × Structural Consequence
-                          = P(DECK_COND_(t+1) <= 4) × (C_service × C_capacity × C_support)
-
-Where:
-- P_poor_next_year: 1-year ML-predicted probability of crossing the poor deck threshold (NBI Item 58 <= 4).
-- C_service: Dimensionless structural traffic service demand index = (1 + log10(1 + ADT / 100)) × (1 + Truck_Pct / 100).
-- C_capacity: Structural load rating consequence based on Operating Rating (NBI Item 64).
-- C_support: Superstructure & Substructure integrity modifier (NBI Items 59 & 60).
-
-Author: Divyansh Kumar Singh (DKS) · M.Tech Civil Engineering (Hydraulic), IIT Kanpur
-GitHub: https://github.com/DKS-MANAGER
-"""
+"""Rank bridges by maintenance priority using model predictions and structural consequence factors."""
 
 import os
 from pathlib import Path

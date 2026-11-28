@@ -1,9 +1,4 @@
-"""
-Download FHWA NBI data for Maine (ME), Hawaii (HI), and Delaware (DE) (2021–2025).
-
-Author: Divyansh Kumar Singh (DKS) · M.Tech Civil Engineering (Hydraulic), IIT Kanpur
-GitHub: https://github.com/DKS-MANAGER
-"""
+"""Download official FHWA National Bridge Inventory files (2021-2025)."""
 
 import hashlib
 import os

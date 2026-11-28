@@ -1,9 +1,4 @@
-"""
-Evaluate trained models on chronological nationwide test data (2024->2025 out-of-time evaluation).
-
-Author: Divyansh Kumar Singh (DKS) · M.Tech Civil Engineering (Hydraulic), IIT Kanpur
-GitHub: https://github.com/DKS-MANAGER
-"""
+"""Evaluate trained models on chronological nationwide test data (2024->2025 out-of-time evaluation)."""
 
 import os
 from pathlib import Path
