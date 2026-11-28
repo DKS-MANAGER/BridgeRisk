@@ -1,5 +1,5 @@
 """
-Inspect raw NBI data files for Maine, Hawaii, and Delaware (2021–2025).
+Inspect raw NBI data files across all 50 states, DC, and Puerto Rico (2021–2025).
 
 Author: Divyansh Kumar Singh (DKS) · M.Tech Civil Engineering (Hydraulic), IIT Kanpur
 GitHub: https://github.com/DKS-MANAGER

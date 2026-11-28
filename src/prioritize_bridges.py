@@ -180,6 +180,112 @@ def main():
     plt.tight_layout()
     plt.savefig(FIGURES_DIR / "top20_priority.png", dpi=300, bbox_inches="tight")
     plt.close()
+
+    # 3. Inspection Triage & Efficiency Analysis
+    if "target_deck_poor_next_year" in test_df.columns:
+        print("\nComputing Inspection Triage & Resource Efficiency trade-offs...")
+        y_true = test_df["target_deck_poor_next_year"].values
+        total_poor = int(y_true.sum())
+
+        triage_rows = []
+        # Strategy A: Full fleet ranked by P_poor_next_year
+        df_ranked = test_df.sort_values("P_poor_next_year", ascending=False).reset_index(drop=True)
+        for pct in [0.5, 1.0, 2.0, 3.0, 5.0, 7.5, 10.0]:
+            k = int(n * pct / 100)
+            subset = df_ranked.iloc[:k]
+            tp = int(subset["target_deck_poor_next_year"].sum())
+            fp = k - tp
+            rec = tp / total_poor if total_poor > 0 else 0
+            prec = tp / k if k > 0 else 0
+            eff = k / tp if tp > 0 else np.nan
+            triage_rows.append({
+                "strategy": "Unconstrained ML Ranking (Full Fleet)",
+                "fleet_pct": pct,
+                "inspections_required": k,
+                "poor_decks_caught": tp,
+                "false_alarms": fp,
+                "recall": round(rec, 4),
+                "precision": round(prec, 4),
+                "inspections_per_hit": round(eff, 1),
+            })
+
+        # Strategy B: Two-stage triage: Cond 5 & 6 AND due_for_inspection == 1
+        mask_due_c56 = (test_df["DECK_COND_058"].isin([5, 6])) & (test_df["due_for_inspection"] == 1)
+        df_c56_due = test_df[mask_due_c56].sort_values("P_poor_next_year", ascending=False).reset_index(drop=True)
+        n_c56_due = len(df_c56_due)
+
+        for k in [1000, 2500, 5000, 10000, 20000, 30000, n_c56_due]:
+            k_eff = min(k, n_c56_due)
+            subset = df_c56_due.iloc[:k_eff]
+            tp = int(subset["target_deck_poor_next_year"].sum())
+            fp = k_eff - tp
+            rec = tp / total_poor if total_poor > 0 else 0
+            prec = tp / k_eff if k_eff > 0 else 0
+            eff = k_eff / tp if tp > 0 else np.nan
+            triage_rows.append({
+                "strategy": "Two-Stage Triage (Cond 5-6 & Due for Inspection)",
+                "fleet_pct": round(k_eff / n * 100, 2),
+                "inspections_required": k_eff,
+                "poor_decks_caught": tp,
+                "false_alarms": fp,
+                "recall": round(rec, 4),
+                "precision": round(prec, 4),
+                "inspections_per_hit": round(eff, 1),
+            })
+
+        triage_df = pd.DataFrame(triage_rows)
+        triage_csv_path = REPORTS_DIR / "inspection_triage_summary.csv"
+        triage_df.to_csv(triage_csv_path, index=False)
+        print(f"Saved: {triage_csv_path}")
+
+        # Inspection Trade-off Curve Plot
+        fig, ax1 = plt.subplots(figsize=(8.0, 5.0))
+        
+        # Plot Strategy A
+        strat_a = triage_df[triage_df["strategy"] == "Unconstrained ML Ranking (Full Fleet)"]
+        ax1.plot(
+            strat_a["inspections_required"],
+            strat_a["recall"] * 100,
+            marker="o",
+            color="#2b5c8f",
+            linewidth=2,
+            label="Full Fleet ML Ranking",
+        )
+
+        # Plot Strategy B
+        strat_b = triage_df[triage_df["strategy"] == "Two-Stage Triage (Cond 5-6 & Due for Inspection)"]
+        ax1.plot(
+            strat_b["inspections_required"],
+            strat_b["recall"] * 100,
+            marker="s",
+            color="#d9534f",
+            linewidth=2,
+            linestyle="--",
+            label="Two-Stage Triage (Cond 5-6 & Due)",
+        )
+
+        ax1.set_xlabel("Number of Bridges Selected for Inspection", fontsize=10)
+        ax1.set_ylabel("Recall: % of All Deteriorating Decks Caught", fontsize=10)
+        ax1.set_title("Inspection Resource Trade-off: Bridges Inspected vs. Deteriorating Decks Caught", fontsize=11, pad=10)
+        ax1.grid(True, alpha=0.25)
+        ax1.spines["top"].set_visible(False)
+        ax1.spines["right"].set_visible(False)
+        ax1.set_ylim(0, 100)
+        
+        # Annotate Key Points
+        ax1.annotate("Top 1% Fleet (~3.4k bridges)\n13% recall, 4.0% prec", xy=(3443, 13.0), xytext=(5000, 5),
+                     arrowprops=dict(facecolor="#2b5c8f", arrowstyle="->", lw=1), fontsize=8.5)
+        ax1.annotate("Top 10% Fleet (~34.4k bridges)\n71% recall, 2.2% prec", xy=(34436, 71.4), xytext=(22000, 80),
+                     arrowprops=dict(facecolor="#2b5c8f", arrowstyle="->", lw=1), fontsize=8.5)
+        ax1.annotate("Stage-2 Triage (30k bridges)\n71% recall (8.7% fleet)", xy=(30000, 71.1), xytext=(33000, 60),
+                     arrowprops=dict(facecolor="#d9534f", arrowstyle="->", lw=1), fontsize=8.5)
+
+        ax1.legend(frameon=False, loc="lower right", fontsize=9)
+        plt.tight_layout()
+        plt.savefig(FIGURES_DIR / "inspection_tradeoff_curve.png", dpi=300, bbox_inches="tight")
+        plt.close()
+        print("Inspection trade-off curve saved to figures/inspection_tradeoff_curve.png")
+
     print("Visualizations saved to figures/")
 
 

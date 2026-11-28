@@ -1,0 +1,15 @@
+strategy,fleet_pct,inspections_required,poor_decks_caught,false_alarms,recall,precision,inspections_per_hit
+Unconstrained ML Ranking (Full Fleet),0.5,1721,66,1655,0.0628,0.0383,26.1
+Unconstrained ML Ranking (Full Fleet),1.0,3443,141,3302,0.1342,0.041,24.4
+Unconstrained ML Ranking (Full Fleet),2.0,6887,229,6658,0.2179,0.0333,30.1
+Unconstrained ML Ranking (Full Fleet),3.0,10330,325,10005,0.3092,0.0315,31.8
+Unconstrained ML Ranking (Full Fleet),5.0,17218,485,16733,0.4615,0.0282,35.5
+Unconstrained ML Ranking (Full Fleet),7.5,25827,625,25202,0.5947,0.0242,41.3
+Unconstrained ML Ranking (Full Fleet),10.0,34436,757,33679,0.7203,0.022,45.5
+Two-Stage Triage (Cond 5-6 & Due for Inspection),0.29,1000,48,952,0.0457,0.048,20.8
+Two-Stage Triage (Cond 5-6 & Due for Inspection),0.73,2500,138,2362,0.1313,0.0552,18.1
+Two-Stage Triage (Cond 5-6 & Due for Inspection),1.45,5000,219,4781,0.2084,0.0438,22.8
+Two-Stage Triage (Cond 5-6 & Due for Inspection),2.9,10000,384,9616,0.3654,0.0384,26.0
+Two-Stage Triage (Cond 5-6 & Due for Inspection),5.81,20000,584,19416,0.5557,0.0292,34.2
+Two-Stage Triage (Cond 5-6 & Due for Inspection),8.71,30000,746,29254,0.7098,0.0249,40.2
+Two-Stage Triage (Cond 5-6 & Due for Inspection),27.95,96255,902,95353,0.8582,0.0094,106.7

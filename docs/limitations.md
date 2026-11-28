@@ -32,3 +32,6 @@ It is **not** intended to:
 
 ## 7. Class Imbalance and Metric Interpretation
 Only ~0.31%–0.36% of Fair/Good bridges drop into Poor condition in a single year. A model that always predicts "Not Poor" would achieve >99.6% accuracy but zero recall. Metrics like PR-AUC and recall are more informative than accuracy for this imbalanced problem.
+
+## 8. False Alarms Under Flat Classification Cutoffs
+Under an extreme class imbalance (0.31% positive prevalence), any flat classification threshold that achieves high recall (e.g., ~70%) inevitably produces tens of thousands of false positives (precision ~2%). This is why flat classification should not be used directly for dispatching field crews; agencies should use tiered, capacity-constrained ranking (e.g., top 1% or top 5% budget tiers) combined with condition and inspection-due pre-filtering.

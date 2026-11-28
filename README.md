@@ -191,6 +191,32 @@ Where:
 
 *Full ranked list exported to [`reports/maintenance_priority_2025.csv`](reports/maintenance_priority_2025.csv).*
 
+### Optimizing the Inspection Pool: Minimizing False Alarms & Field Costs
+
+A major operational challenge shown by the raw confusion matrix is false alarms: at an unconstrained probability cutoff ($t = 0.0249$), flagging bridges to capture 720 deteriorating decks generates **31,230 false alarms** (only 1 hit per 44 inspections). For a state DOT, sending field crews out to inspect over 31,000 bridges out-of-cycle is financially and logistically prohibitive.
+
+To minimize inspection effort while retaining the vast majority of deteriorating bridges in the screening pool, we evaluate a **Two-Stage Risk Triage Strategy**:
+
+#### 1. Engineering Pre-Filter (Eliminating 72% of Waste Upfront)
+- **Current Condition Severity:** 75.2% of all transitions to Poor (790 of 1,051) come from decks already sitting at Condition 5 (Fair), and 17.7% come from Condition 6. Bridges in Condition 7–9 (Good) account for 61.4% of the entire fleet but only 7.1% of deteriorations.
+- **Inspection Schedule:** Bridges due for their routine 24-month inspection (`due_for_inspection == 1`) account for **91.9% (966 of 1,051)** of all recorded deteriorations.
+- **Filter Rule:** Limiting targeted screening to `DECK_COND_058 in [5, 6]` and `due_for_inspection == 1` immediately eliminates **248,106 bridges (72.0% of the entire fleet)** from emergency screening, while retaining **85.8% (902 of 1,051)** of all deteriorating bridges.
+
+#### 2. Risk-Ranked Budget Tiers
+Within this candidate pool (96,255 bridges), agencies rank structures by calibrated risk $P(\text{Poor})$ and assign inspection crews according to available budget:
+
+| Operational Inspection Tier | Fleet % | Bridges Inspected | Poor Decks Caught | Total Recall | Inspection Precision | Inspection Efficiency | Agency Action |
+|:---|:---:|:---:|:---:|:---:|:---:|:---:|:---|
+| **Tier 1: Emergency Screening** | 0.73% | 2,500 | 138 | 13.1% | **5.52%** | **1 hit in 18 inspections** | Immediate NDE (GPR, half-cell potential) & load rating check |
+| **Tier 2: Targeted Annual Pool** | 2.90% | 10,000 | 384 | 36.5% | **3.84%** | **1 hit in 26 inspections** | In-depth visual inspection with snooper truck or drone |
+| **Tier 3: Priority Maintenance Pool** | 5.81% | 20,000 | 584 | 55.6% | **2.92%** | **1 hit in 34 inspections** | Priority scheduling within annual state maintenance roster |
+| **Tier 4: Comprehensive Biennial Pool** | 8.71% | 30,000 | 746 | 71.0% | **2.49%** | **1 hit in 40 inspections** | Full routine biennial inspection roster |
+| *Routine Baseline (Cond 7–9 / Not due)* | *72.05%* | *248,106* | *149* | *14.2%* | *0.06%* | *1 hit in 1,665 inspections* | Standard 24-month visual cycle; no extra resources allocated |
+
+![Inspection Trade-off Curve](figures/inspection_tradeoff_curve.png)
+
+*Source: [`reports/inspection_triage_summary.csv`](reports/inspection_triage_summary.csv)*
+
 ---
 
 ## Limitations & Why Recall/Precision Have a Ceiling

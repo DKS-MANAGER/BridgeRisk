@@ -70,3 +70,10 @@ The priority score combines:
 4. **Support integrity** (`C_support`: Superstructure & Substructure, Items 59 & 60)
 
 A bridge with a higher probability but low traffic and sound supports may rank below a bridge with moderate probability, heavy truck traffic, and low operating rating. The score is a **decision tool** that balances deterioration risk with consequence, not a pure physical failure forecast.
+
+## Why Budget-Constrained Triage Is Preferred Over Fixed Classification Cutoffs
+In an inventory of 344,361 bridges with only 1,051 annual transitions to Poor (0.31%), a fixed probability cutoff (such as $t=0.025$) flags over 31,000 bridges, creating tens of thousands of false alarms. In practical DOT operations, sending inspection crews out-of-cycle to inspect 31,000 bridges is not feasible. 
+
+Instead, the pipeline uses a **two-stage triage**:
+1. **Engineering Pre-filter:** 92.9% of all deteriorations happen on bridges already in Condition 5 (Fair) or 6 (Satisfactory), and 91.9% occur on bridges due for their 24-month routine inspection. Pruning Condition 7–9 and off-cycle bridges cuts the screening space by 72% while retaining 85.8% of all future poor decks.
+2. **Capacity-Constrained Ranking:** Remaining bridges are ranked by calibrated probability so agencies can allocate fixed inspection budgets (e.g., top 2,500 for emergency NDE, top 10,000 for in-depth visual review) with 4–5% precision (1 hit in 18 to 26 inspections) rather than blind screening.
